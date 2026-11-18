@@ -15,19 +15,18 @@ pub fn build_keymap_editor(
     device_fetcher: impl Fn() -> Option<Rc<dyn KeyboardDevice>> + 'static,
 ) -> gtk::Box {
     let fetcher: Rc<dyn Fn() -> Option<Rc<dyn KeyboardDevice>>> = Rc::new(device_fetcher);
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    panel.set_margin_top(8);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
 
     let title = gtk::Label::new(Some("Переназначение клавиш"));
     title.add_css_class("title-1");
     title.set_halign(gtk::Align::Start);
-    panel.append(&title);
+    body.append(&title);
 
     let hint = gtk::Label::new(Some("Кликните по клавише на схеме, выберите новое действие справа и нажмите «Назначить». Работает при подключении по USB. Карту текущих назначений показывает кнопка «Показать раскладку»; подробный список — в терминале: `kbc remap <VID:PID> --list`."));
     hint.add_css_class("dim-label");
     hint.set_wrap(true);
     hint.set_halign(gtk::Align::Start);
-    panel.append(&hint);
+    body.append(&hint);
 
     // --- Редактор клавиш (основной + Fn) -------------------------------
     let mode_sw = gtk::Switch::builder().valign(gtk::Align::Center).build();
@@ -37,21 +36,21 @@ pub fn build_keymap_editor(
     mode_sw_row.append(&mode_lbl);
     mode_lbl.set_hexpand(true);
     mode_sw_row.append(&mode_sw);
-    panel.append(&mode_sw_row);
+    body.append(&mode_sw_row);
 
     // Область макета (переиспользуем LayoutWidget)
     let layout = crate::gui::keyboard_layout::Layout::for_layout(crate::devices::Layout::L75);
     let (layout_area, colors) =
         crate::gui::keyboard_layout::LayoutWidget::new_drawing_area(layout.clone());
     layout_area.set_height_request(280);
-    panel.append(&layout_area);
+    body.append(&layout_area);
 
     // --- Клик-редактор: выбор слота по клику -----------------------------
     let sel_lbl = gtk::Label::new(Some("Кликните по клавише в раскладке, чтобы выбрать слот."));
     sel_lbl.add_css_class("dim-label");
     sel_lbl.set_wrap(true);
     sel_lbl.set_halign(gtk::Align::Start);
-    panel.append(&sel_lbl);
+    body.append(&sel_lbl);
 
     let assign_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let type_dd = gtk::DropDown::from_strings(&["Клавиша (hex)", "Медиа (hex)", "Модификатор (0..7)"]);
@@ -65,13 +64,13 @@ pub fn build_keymap_editor(
     assign_row.append(&type_dd);
     assign_row.append(&usage_entry);
     assign_row.append(&assign_btn);
-    panel.append(&assign_row);
+    body.append(&assign_row);
 
     let assign_status = gtk::Label::new(Some(""));
     assign_status.add_css_class("dim-label");
     assign_status.set_wrap(true);
     assign_status.set_halign(gtk::Align::Start);
-    panel.append(&assign_status);
+    body.append(&assign_status);
 
     // --- Назначенные действия ------------------------------------------
     let actions_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -92,13 +91,13 @@ pub fn build_keymap_editor(
     let list = gtk::ListBox::builder().margin_top(4).build();
     list_scroll.set_child(Some(&list));
     actions_box.append(&list_scroll);
-    panel.append(&actions_box);
+    body.append(&actions_box);
 
     // --- Макросы ---------------------------------------------------------
     let macro_header = gtk::Label::new(Some("Макросы"));
     macro_header.add_css_class("heading");
     macro_header.set_halign(gtk::Align::Start);
-    panel.append(&macro_header);
+    body.append(&macro_header);
 
     let macro_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let macro_id_spin = gtk::SpinButton::with_range(1.0, 12.0, 1.0);
@@ -109,15 +108,15 @@ pub fn build_keymap_editor(
     macro_row2.append(&macro_id_spin);
     macro_row2.append(&rec_btn);
     macro_row2.append(&stop_btn);
-    panel.append(&macro_row2);
+    body.append(&macro_row2);
     let _ = macro_row;
 
     let remap_apply = gtk::Button::with_label("Показать раскладку");
     remap_apply.add_css_class("suggested-action");
-    panel.append(&remap_apply);
+    body.append(&remap_apply);
 
     let clear_all = gtk::Button::with_label("Сбросить всё");
-    panel.append(&clear_all);
+    body.append(&clear_all);
 
     // --- Обработчики --------------------------------------------------------
     // Показ карты клавиш: читаем текущую раскладку (Default + FN1) и
@@ -360,7 +359,48 @@ pub fn build_keymap_editor(
         }
     });
 
-    panel
+    // --- Доступность редактора -------------------------------------------
+    // Полноценная запись раскладки (Default/FN1) есть только у F75 по USB:
+    // F99 прошивка не принимает W-канал (журнал 10.82), а Ajazz пока отдаёт
+    // лишь захардкоженную заводскую карту. Показываем заглушку вместо
+    // неработающих элементов, чтобы вкладка не создавала иллюзию поддержки.
+    let unsupported = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let unsupported_title = gtk::Label::new(Some("Переназначение клавиш"));
+    unsupported_title.add_css_class("title-1");
+    unsupported_title.set_halign(gtk::Align::Start);
+    unsupported.append(&unsupported_title);
+    let unsupported_text = gtk::Label::new(Some(
+        "Редактор раскладки доступен только для AULA F75 по USB. У F99 запись \
+         не поддерживается прошивкой, у Ajazz она ещё не переведена на рабочий \
+         канал — поэтому элементы редактирования скрыты. Посмотреть текущие \
+         назначения можно через `kbc remap <VID:PID> --list`.",
+    ));
+    unsupported_text.set_wrap(true);
+    unsupported_text.set_halign(gtk::Align::Start);
+    unsupported.append(&unsupported_text);
+
+    let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    view.set_margin_top(8);
+    view.append(&unsupported);
+    view.append(&body);
+    body.set_visible(false);
+
+    // Пересчитываем доступность при каждом показе вкладки: устройство могло
+    // смениться (F75 ↔ F99 ↔ Ajazz) через страницу «Устройства».
+    let fetcher_view = fetcher.clone();
+    let body_view = body.clone();
+    let unsupported_view = unsupported.clone();
+    view.connect_map(move |_| {
+        let editable = fetcher_view()
+            .map(|dev| {
+                dev.connection_type() == ConnectionType::Usb && dev.name().contains("F75")
+            })
+            .unwrap_or(false);
+        body_view.set_visible(editable);
+        unsupported_view.set_visible(!editable);
+    });
+
+    view
 }
 
 /// Очистить ListBox и вывести карту раскладки (Default + FN1).

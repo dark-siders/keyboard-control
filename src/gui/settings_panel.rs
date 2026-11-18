@@ -98,29 +98,39 @@ pub fn build_settings_panel(
         move |_| {
         if let Some(dev) = fetcher2() {
             let mut levels = "нет".to_string();
-            match dev.get_battery_level() {
-                Ok(Some(l)) => {
-                    levels = format!("{l}%");
-                    battery_label.set_text(&format!("Батарея: {levels}"));
-                }
-                Ok(None) if dev.connection_type() == crate::types::ConnectionType::Wireless2_4G => {
-                    battery_label.set_text("Батарея: нет ответа (клавиатура спит на линке)");
-                    status.set_text("Нажмите клавишу на клавиатуре и обновите снова");
-                    return;
-                }
-                Ok(None) if dev.connection_type() == crate::types::ConnectionType::Bluetooth => {
-                    battery_label.set_text("Батарея: не поддерживается");
-                    status.set_text("По Bluetooth заряд не читается (BT-режим закрыт)");
-                    return;
-                }
-                _ => {
-                    battery_label.set_text("Батарея: не поддерживается");
-                    if dev.connection_type() == crate::types::ConnectionType::Usb {
-                        status.set_text(
-                            "По USB заряд не читается (проводной канал без данных о заряде). \
-                             Переключите клавиатуру на 2.4G, чтобы увидеть процент.",
-                        );
+            // По просьбе владельца Ajazz заряд его клавиатуры по 2.4G не
+            // показываем и даже не опрашиваем (донгл отдаёт 0/нестабильно).
+            // AULA F75/F99 на 2.4G оставляем как есть — там канал рабочий.
+            if dev.name().contains("Ajazz")
+                && dev.connection_type() == crate::types::ConnectionType::Wireless2_4G
+            {
+                levels = "не отображается (2.4G Ajazz)".to_string();
+                battery_label.set_text(&format!("Батарея: {levels}"));
+            } else {
+                match dev.get_battery_level() {
+                    Ok(Some(l)) => {
+                        levels = format!("{l}%");
+                        battery_label.set_text(&format!("Батарея: {levels}"));
+                    }
+                    Ok(None) if dev.connection_type() == crate::types::ConnectionType::Wireless2_4G => {
+                        battery_label.set_text("Батарея: нет ответа (клавиатура спит на линке)");
+                        status.set_text("Нажмите клавишу на клавиатуре и обновите снова");
                         return;
+                    }
+                    Ok(None) if dev.connection_type() == crate::types::ConnectionType::Bluetooth => {
+                        battery_label.set_text("Батарея: не поддерживается");
+                        status.set_text("По Bluetooth заряд не читается (BT-режим закрыт)");
+                        return;
+                    }
+                    _ => {
+                        battery_label.set_text("Батарея: не поддерживается");
+                        if dev.connection_type() == crate::types::ConnectionType::Usb {
+                            status.set_text(
+                                "По USB заряд не читается (проводной канал без данных о заряде). \
+                                 Переключите клавиатуру на 2.4G, чтобы увидеть процент.",
+                            );
+                            return;
+                        }
                     }
                 }
             }
