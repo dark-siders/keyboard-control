@@ -7,6 +7,9 @@ result*
 devShell*
 venv/
 *.swp
+# --- Артефакты локальной Flatpak-сборки (Docker-вариант) ---
+/flatpak-repo/
+/.flatpak-builder/
 
 # --- Конфиденциальные локальные данные ---
 *.local.toml

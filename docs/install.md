@@ -217,3 +217,64 @@ sudo ./fedora.sh uninstall --purge  # то же + пресеты (~/.config/keyb
 Режимы `fedora.sh`: `install` (по умолчанию `--user`, также `--system`, `--udev-only`), `update` (`--auto`/`--user`/`--system`), `uninstall`, `deps`. Флаги: `--install-deps` (поставить системные зависимости через dnf), `--purge` (пресеты `~/.config/keyboard-center` и кэш иконок), `--keep-rules` (оставить `/etc/udev/rules.d/99-keyboard-center.rules`), `--dry-run`. Без аргументов — интерактивное меню.
 
 После установки/обновления/удаления скрипт пересобирает кэши иконок и `.desktop` (`gtk-update-icon-cache` + `update-desktop-database`) — без этого иконка в меню приложений не появится/не исчезнет на рабочих столах на базе GTK.
+
+## Вариант 6 — локальный Flatpak (без публикации в Flathub)
+
+Манифест: `flatpak/ru.darksiders.KeyboardCenter.yml`. ID локальный (`ru.darksiders.KeyboardCenter`), не привязан к хостингу репозитория — пакет **не предназначен** для Flathub.
+
+**Один раз на хосте** — udev-правила Flatpak поставить не может:
+
+```sh
+sudo cp 99-keyboard-center.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Права выдаёт `TAG+="uaccess"` активному локальному пользователю, поэтому добавление в `plugdev` для Flatpak не обязательно.
+
+**Сборка и установка:**
+
+```sh
+./flatpak/build.sh
+```
+
+Скрипт:
+
+- берёт `flatpak-builder`, `flatpak`, `desktop-file-utils`, Python-генератор cargo-источников из временной оболочки `nix develop .#flatpak` (nixpkgs зафиксирован в `flake.lock`, **ничего не ставится в профиль**);
+- ставит в пользовательскую установку Flatpak `org.gnome.Platform//49`, `org.gnome.Sdk//49` и `org.freedesktop.Sdk.Extension.rust-stable//25.08` (Platform указываем явно — `Sdk//49` не тянет его автоматически; ветка extension — 25.08, потому что GNOME 49 построен на freedesktop 25.08);
+- собирает офлайн из `flatpak/generated-sources.json` (271 crate из `Cargo.lock`) — сети при сборке не нужны;
+- устанавливает пакет через `flatpak install --user`.
+
+После изменения `Cargo.lock` источники нужно перегенерировать:
+
+```sh
+UPDATE_SOURCES=1 ./flatpak/build.sh
+```
+
+Альтернатива без Nix — `flatpak/Dockerfile`: образ готовит `flatpak-builder` и SDK, а сборка идёт внутри Fedora-контейнера (для `bubblewrap` нужен `--privileged`):
+
+```sh
+docker build -f flatpak/Dockerfile -t keyboard-center-flatpak .
+docker run --rm --privileged -v "$PWD:/out" keyboard-center-flatpak
+flatpak install --user -y ./flatpak-repo ru.darksiders.KeyboardCenter
+```
+
+Результат — локальный репозиторий `./flatpak-repo` в каталоге проекта (уже закрыт `.gitignore`, вместе с `.flatpak-builder/`). `.dockerignore` не даёт тащить в образ локальный `target/` (там гигабайты артефактов).
+
+Проверено на 2026-11-18: `nix flake check --no-build` зелёный, `nix develop .#flatpak` даёт `flatpak-builder 1.4.4`, манифест проходит `--show-manifest`, Docker-сборка компилирует оба бинарника и экспортирует пакет; установка из локального репозитория и `kbc --help` внутри песочницы работают. GUI визуально не проверялся.
+
+**Запуск:**
+
+```sh
+flatpak run ru.darksiders.KeyboardCenter                 # GUI
+flatpak run --command=kbc ru.darksiders.KeyboardCenter list
+flatpak run --command=kbc ru.darksiders.KeyboardCenter daemon --preset default
+```
+
+**Разрешения манифеста:** `--device=all` (доступ к `/dev/hidraw*`), `--socket=pulseaudio` (аудио-реактив), `--share=ipc` + wayland/fallback-x11 (GUI), `--talk-name=org.kde.StatusNotifierWatcher` и `--own-name=org.kde.*` (трей SNI: имя имеет вид `org.kde.StatusNotifierItem-<PID>-<ID>`, а шаблон с дефисом `org.kde.StatusNotifierItem-*` Flatpak отвергает; широкое `org.kde.*` — рекомендованный документами workaround). `--filesystem=home` **не выдаётся**: пресеты и кэш иконок живут в `~/.var/app/ru.darksiders.KeyboardCenter/`.
+
+**Ограничения Flatpak-варианта:**
+
+- systemd user unit `keyboard-center-daemon` из песочницы не установить — демон запускается вручную или через собственную запись в `~/.config/autostart/`;
+- `--device=all` — широкое разрешение (дешевле было бы точечное, но hot-plug hidraw без него не работает);
+- трей в GNOME требует поддерживающее расширение оболочки (SNI);
+- доступ к клавиатуре нужен активный локальный сеанс (`uaccess`).

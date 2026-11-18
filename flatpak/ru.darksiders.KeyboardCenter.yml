@@ -1,0 +1,62 @@
+# --- Локальный Flatpak Keyboard-Center ---
+# Пакет НЕ предназначен для публикации в Flathub: ID выбран нейтральным
+# (ru.darksiders.*) и не привязан к хостингу репозитория.
+# Сборка: ./flatpak/build.sh (см. docs/install.md, «Вариант 6»).
+app-id: ru.darksiders.KeyboardCenter
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: keyboard-center
+
+# --- Песочница -------------------------------------------------------------
+# --device=all      доступ к /dev/hidraw* (горячее подключение клавиатур);
+#                   хост-udev-правила 99-keyboard-center.rules всё равно нужны.
+# --socket=pulseaudio  аудио-реактив (монитор PulseAudio/PipeWire).
+# talk/own-name     системный трей SNI (ksni) в KDE/GNOME-оболочках.
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all
+  - --socket=pulseaudio
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # SNI-имя имеет вид org.kde.StatusNotifierItem-<PID>-<ID>; точный префикс
+  # с дефисом Flatpak не принимает, поэтому по докам Flatpak берём org.kde.*.
+  - --own-name=org.kde.*
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - '*.a'
+
+modules:
+  - name: keyboard-center
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/keyboard-center/cargo
+        CARGO_TARGET_DIR: /run/build/keyboard-center/target
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo fetch --offline --locked --manifest-path Cargo.toml
+      - cargo build --offline --release --locked --bins
+      - install -Dm755 target/release/keyboard-center /app/bin/keyboard-center
+      - install -Dm755 target/release/kbc /app/bin/kbc
+      - install -Dm644 data/keyboard-center.desktop /app/share/applications/${FLATPAK_ID}.desktop
+      - desktop-file-edit --set-key=Exec --set-value=keyboard-center /app/share/applications/${FLATPAK_ID}.desktop
+      - desktop-file-edit --set-key=Icon --set-value=${FLATPAK_ID} /app/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 data/keyboard-center.svg /app/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+    sources:
+      # Сгенерирован из Cargo.lock через flatpak-cargo-generator (271 crate).
+      # Обновление: UPDATE_SOURCES=1 ./flatpak/build.sh
+      - generated-sources.json
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - result
+          - .git
+          - .flatpak-builder

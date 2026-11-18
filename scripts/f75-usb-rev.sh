@@ -2,17 +2,16 @@
 # Скрипт реверс-диагностики USB-канала AULA F75 (258A:010C).
 #
 # Назначение: записать серию read-only замеров и (по флагу) интерактивных
-# write-тестов T1–T5, чтобы закрыть открытые вопросы протокола F75:
-#   * T1 — аппаратная запись конфига 06 04 (round-trip селектора data[10]) + latch
-#   * T2 — охота за селектором self-define (режим per-key): полный перебор data[10] ∈ 0x01..0x1F
-#   * T3 — индикаторы Caps/Num/Scroll через boot output-report 0x02
-#   * T4 — direct-канал: простой кадр 06 08 vs enable-seq (0x39/0x3c/0x39) + disable
-#   * T5 — поиск начала эффект-таблицы (offset 58 vs 64): дифф снимков при Fn+\ и Fn+Вниз
+# write-тестов, чтобы проверить рабочие каналы F75:
+#   * T1 — аппаратная запись конфига 06 04 (round-trip селектора data[10])
+#   * T2 — direct-кадр 06 08 (host-рендеринг, keepalive)
+# Закрытые гипотезы (self-define селектор, boot-индикаторы, enable-seq 0x39/0x3c,
+# поиск offset 58 vs 64) удалены: ответы зафиксированы в журнале 10.36/10.85/10.86/10.94.
 #
 # Параметры:
 #   --device f75        устройство (поддерживается только f75)
 #   --sg                оборачивать команды через "sg plugdev -c ..."
-#   --write-tests       выполнять интерактивные write-тесты T1–T5 (каждый
+#   --write-tests       выполнять интерактивные write-тесты T1/T2 (каждый
 #                       восстанавливает исходные данные, маркер 5A A5 НЕ трогается)
 #   --auto              без интерактивных вопросов (write-тесты пропускаются)
 #   -h|--help           эта справка
@@ -258,146 +257,9 @@ t1_config_roundtrip() {
     fi
 }
 
-# T2: охота за селектором self-define (per-key цвета через 06 0A, полный перебор data[10] ∈ 0x01..0x1F)
-# Идея из cloudglides probeSelfDefineSlots (VERIFIED на 258A:010C), журнал 10.59/10.67.
-t2_selfdefine_hunt() {
-    hdr "T2: поиск self-define — per-key цвета + полный перебор data[10] ∈ 0x01..0x1F"
-    printf '\nT2: поиск self-define (запись красного на клавиши 0..2, полный перебор data[10] 0x01..0x1F)\n\n' > "$OUT_DIR/T2-selfdefine.txt"
-
-    local cfg_before ct_before
-    cfg_before="$(snapshot_config)"
-    ct_before="$(snapshot_colors)"
-    if [ -z "$cfg_before" ] || [ -z "$ct_before" ]; then
-        warn "конфиг или color table не прочитались — тест невозможен (06 8A может не отвечать на F75)"
-        return 0
-    fi
-
-    if ! ask_yn "Записать красный на клавиши 0..2 и перебирать data[10] ∈ 0x01..0x1F? (каждый шаг = запись конфига + кик)"; then
-        echo "T2 пропущен" >> "$OUT_DIR/T2-selfdefine.txt"
-        return 0
-    fi
-
-    # маркерные цвета: красный FF 00 00 на клавиши 0,1,2 (записи 0..2 = поля 9..20)
-    local pat
-    pat="$(printf '%s' "$ct_before" | awk '{
-        $9="FF";  $10="00"; $11="00"; $12="00"
-        $13="FF"; $14="00"; $15="00"; $16="00"
-        $17="FF"; $18="00"; $19="00"; $20="00"
-        print }')"
-
-    echo "— записываю красный на клавиши 0..2 (06 0A)…" >> "$OUT_DIR/T2-selfdefine.txt"
-    run_kbc raw "$PID_USB" feature-send "$(packet_write_colors "$pat")" >> "$OUT_DIR/T2-selfdefine.txt" 2>&1 || true
-    sleep 2
-    local ct_rb
-    ct_rb="$(snapshot_colors)"
-    local rb1
-    rb1="$(printf '%s' "$ct_rb" | awk '{print $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20}')"
-    echo "— readback цветов 0..2: $rb1 (ожидалось FF 00 00 00 ×3)" >> "$OUT_DIR/T2-selfdefine.txt"
-    if [ "x$rb1" = "xFF 00 00 00 FF 00 00 00 FF 00 00 00" ]; then
-        ok "color table запись работает (readback подтверждает красный)"
-    else
-        warn "readback цветов не совпал: $rb1 — возможно, запись 0x0A игнорируется"
-    fi
-
-    # варианты-кандидаты селектора self-define — полный перебор data[10] ∈ 0x01..0x1F.
-    # Пропускаем: известные аппаратные эффекты (карта 10.26: 02,03,04,05,06,07,08,0A,0B,0C —
-    # это не self-define, а разгрузка вопросов владельцу) и уже проверенные негативы
-    # (0x14..0x17, сессия 10.85). Цель — найти НОВЫЙ код, включающий цвет-таблицу.
-    local v hx cur cur_sel pat2
-    for ((v=1; v<=31; v++)); do
-        case "$v" in
-            2|3|4|5|6|7|8|10|11|12)
-                echo "— пропуск 0x$(printf '%02X' "$v") (известный эффект, карта 10.26)" >> "$OUT_DIR/T2-selfdefine.txt"
-                continue ;;
-            20|21|22|23)
-                echo "— пропуск 0x$(printf '%02X' "$v") (уже негатив, сессия 10.85)" >> "$OUT_DIR/T2-selfdefine.txt"
-                continue ;;
-        esac
-        hx=$(printf '%02X' "$v")
-        echo "— кандидат data[10]=0x$hx: запись конфига + кик…" >> "$OUT_DIR/T2-selfdefine.txt"
-        cur="$(snapshot_config)"
-        [ -z "$cur" ] && { warn "конфиг не читается на шаге 0x$hx — прерываю перебор"; break; }
-        pat2="$(printf '%s' "$cur" | awk -v s="$hx" '{ $19=s; print }')"
-        run_kbc raw "$PID_USB" feature-send "$(packet_write_config "$pat2")" >> "$OUT_DIR/T2-selfdefine.txt" 2>&1 || true
-        sleep 5
-
-        echo "  — с физической клавиатуры: загорелись ли клавиши 0..2 КРАСНЫМ? (фон — эффект 0x$hx)" >> "$OUT_DIR/T2-selfdefine.txt"
-        if ask_yn "data[10]=0x$hx: виден ли красный на первых трёх клавишах? (смотрите на клаву)"; then
-            ok "SELF-DEFINE НАЙДЕН ВАРИАНТОМ 0x$hx: per-key цвета включаются этим селектором"
-            echo "  — ПОЛОЖИТЕЛЬНЫЙ результат: селектор self-define = 0x$hx" >> "$OUT_DIR/T2-selfdefine.txt"
-            FOUND_SD="$hx"
-            break
-        else
-            echo "  — негативно (0x$hx)" >> "$OUT_DIR/T2-selfdefine.txt"
-        fi
-    done
-    if [ -z "${FOUND_SD:-}" ]; then
-        warn "ни один кандидат 0x01..0x1F не показал per-key — либо колор-режим другой, либо static требует иной селектор"
-    fi
-
-    # ВОССТАНОВЛЕНИЕ: исходная color table, затем исходный конфиг (именно в таком порядке,
-    # чтобы после последнего кика клава осталась в baseline-эффекте с original-цветами)
-    echo "— восстанавливаю исходную color table…" >> "$OUT_DIR/T2-selfdefine.txt"
-    run_kbc raw "$PID_USB" feature-send "$(packet_write_colors "$ct_before")" >> "$OUT_DIR/T2-selfdefine.txt" 2>&1 || true
-    sleep 2
-    echo "— восстанавливаю исходный конфиг (data[10]=0x$(printf '%s' "$cfg_before" | awk '{print $19}'))…" >> "$OUT_DIR/T2-selfdefine.txt"
-    run_kbc raw "$PID_USB" feature-send "$(packet_write_config "$cfg_before")" >> "$OUT_DIR/T2-selfdefine.txt" 2>&1 || true
-    sleep 5
-
-    local cfg_check ct_check
-    cfg_check="$(snapshot_config)"
-    ct_check="$(snapshot_colors)"
-    if [ "x$cfg_check" = "x$cfg_before" ]; then
-        ok "конфиг восстановлен (байт-в-байт)"
-    else
-        warn "конфиг после restore отличается от снимка — сверьте вручную"
-    fi
-    if [ "x$ct_check" = "x$ct_before" ]; then
-        ok "color table восстановлена (байт-в-байт)"
-    else
-        warn "color table после restore отличается от снимка — сверьте вручную"
-    fi
-}
-
-# T3: индикаторы через boot output-report 0x02 (CapsLock)
-t3_indicators() {
-    hdr "T3: индикаторы через boot output-report (CapsLock)"
-    printf '\nT3: индикаторы через boot output-report 0x02 (CapsLock)\n\n' > "$OUT_DIR/T3-indicators.txt"
-    if [ -z "$BOOT_HIDRAW" ]; then
-        echo "boot-интерфейс не найден — тест пропущен" >> "$OUT_DIR/T3-indicators.txt"
-        warn "boot-интерфейс не найден — тест пропущен"
-        return 0
-    fi
-    if ! ask_yn "Включить CapsLock-индикатор через $BOOT_HIDRAW (output-send)? Смотрите на клавиатуру."; then
-        echo "T3 пропущен" >> "$OUT_DIR/T3-indicators.txt"
-        return 0
-    fi
-    # HID LED report: [2][bitmap Num/Caps/Scroll][0 x 6]; bit1=CapsLock
-    echo "— output-send: 02 02 00 00 00 00 00 00" >> "$OUT_DIR/T3-indicators.txt"
-    run_kbc raw "$PID_USB" --path "$BOOT_HIDRAW" output-send "02 02 00 00 00 00 00 00" >> "$OUT_DIR/T3-indicators.txt" 2>&1 || true
-    if ask_yn "Индикатор CapsLock загорелся?"; then
-        ok "индикаторы управляются через boot output-report"
-        echo "— CapsLock загорелся (подтверждено визуально)" >> "$OUT_DIR/T3-indicators.txt"
-    else
-        warn "индикатор не загорелся — либо канал другой, либо физически нет индикатора"
-        echo "— индикатор не загорелся" >> "$OUT_DIR/T3-indicators.txt"
-    fi
-    run_kbc raw "$PID_USB" --path "$BOOT_HIDRAW" output-send "02 00 00 00 00 00 00 00" >> "$OUT_DIR/T3-indicators.txt" 2>&1 || true
-    ok "индикатор погашен"
-}
-
-# T4: direct-канал — простой кадр 06 08 vs enable-seq (0x39/0x3c/0x39) + disable
-# Байты из cloudglides direct-mode.ts (report id 0x39/0x3c, WEBHID отбрасывает первый байт).
-packet_small() { # $1=report_id, остальные байты data -> "ID d0 d1 ..." + пад до 520
-    local rid="$1"; shift
-    local s="$rid" b
-    for b in "$@"; do s="$s $b"; done
-    local used=$((1 + $#))
-    printf '%s ' "$s"
-    yes 00 | head -$((520 - used)) | tr '\n' ' '
-}
-
-packet_direct_frame() { # $1=RGB hex-triplet, $2=count -> 06 08 ... + RGB*count + пад
+# T2: direct-кадр 06 08 (host-рендеринг). Enable-последовательности 0x39/0x3c
+# не существуют (журнал 10.94) — проверяем только простой кадр и keepalive.
+packet_direct_frame() { # $1=RGB hex-triplet, $2=count LED -> 06 08 ... + RGB*count + пад
     local rgb="$1" n="$2" i s
     s="06 08 00 00 01 00 7A 01"
     for ((i=0; i<n; i++)); do s="$s $rgb"; done
@@ -406,111 +268,32 @@ packet_direct_frame() { # $1=RGB hex-triplet, $2=count -> 06 08 ... + RGB*count 
     yes 00 | head -$((520 - used)) | tr '\n' ' '
 }
 
-# burst_frames: $1=RGB hex-triplet, $2=count LED, $3=кадров, $4=пауза (с)
-# Прямой кадр живёт лишь ~1 с (журнал 10.7) — шлём серию, чтобы свет держался
-# всё время визуального вопроса.
-burst_frames() {
+burst_frames() { # $1=RGB, $2=LED, $3=кадров, $4=пауза (с)
     local rgb="$1" ledcount="$2" frames="$3" pause="$4" i
     for ((i=0; i<frames; i++)); do
-        run_kbc raw "$PID_USB" feature-send "$(packet_direct_frame "$rgb" "$ledcount")" >> "$OUT_DIR/T4-direct-enable.txt" 2>&1 || true
+        run_kbc raw "$PID_USB" feature-send "$(packet_direct_frame "$rgb" "$ledcount")" >> "$OUT_DIR/T2-direct-frame.txt" 2>&1 || true
         sleep "$pause"
     done
 }
 
-t4_direct_enable() {
-    hdr "T4: direct-канал — простой кадр vs enable-seq (0x39/0x3c/0x39) + disable"
-    printf '\nT4: direct-канал (06 08) — plain vs enable-seq\n\n' > "$OUT_DIR/T4-direct-enable.txt"
-    if ! ask_yn "Тест direct-канала? (серия кадров 06 08, затем enable-seq 0x39/0x3c/0x39)"; then
-        echo "T4 пропущен" >> "$OUT_DIR/T4-direct-enable.txt"
+t2_direct_frame() {
+    hdr "T2: direct-кадр 06 08 (красный, burst 12×300 мс)"
+    printf '\nT2: direct-кадр 06 08 (host-рендеринг, без enable-seq)\n\n' > "$OUT_DIR/T2-direct-frame.txt"
+    if ! ask_yn "Проверить direct-кадр (серия 06 08, красный)? Смотрите на клавиатуру."; then
+        echo "T2 пропущен" >> "$OUT_DIR/T2-direct-frame.txt"
         return 0
     fi
-
-    echo "— A) ПРОСТЫЕ кадры 06 08 (красный, 122 LED, burst 12×300 мс)…" >> "$OUT_DIR/T4-direct-enable.txt"
     burst_frames 'FF 00 00' 122 12 0.3
-    if ask_yn "A) во время ПРОСТЫХ кадров светился красным?"; then
-        ok "простой direct-кадр работает (как и в наших прошлых тестах)"
-        echo "— A: красный виден без enable-seq" >> "$OUT_DIR/T4-direct-enable.txt"
+    if ask_yn "Красный был виден во время серии кадров?"; then
+        ok "простой direct-кадр работает (как в журнале 10.10/10.71)"
+        echo "— красный подтверждён визуально" >> "$OUT_DIR/T2-direct-frame.txt"
     else
-        warn "простой кадр не дал видимого света"
-        echo "— A: красный не виден" >> "$OUT_DIR/T4-direct-enable.txt"
+        warn "кадры не дали видимого света"
+        echo "— красный не подтверждён" >> "$OUT_DIR/T2-direct-frame.txt"
     fi
-
-    echo "— B) enable-seq (0x39 → 0x3c → 0x39), затем зелёный burst…" >> "$OUT_DIR/T4-direct-enable.txt"
-    run_kbc raw "$PID_USB" feature-send "$(packet_small 39 20 06 00 01 00)" >> "$OUT_DIR/T4-direct-enable.txt" 2>&1 || true
-    sleep 1
-    run_kbc raw "$PID_USB" feature-send "$(packet_small 3C 20 01 00)" >> "$OUT_DIR/T4-direct-enable.txt" 2>&1 || true
-    sleep 1
-    run_kbc raw "$PID_USB" feature-send "$(packet_small 39 20 06 01 01 00)" >> "$OUT_DIR/T4-direct-enable.txt" 2>&1 || true
-    sleep 1
-    burst_frames '00 FF 00' 122 12 0.3
-    if ask_yn "B) с enable-seq (после seq) светился зелёным?"; then
-        ok "enable-seq не мешает (зелёный виден)"
-        echo "— B: зелёный виден с enable-seq" >> "$OUT_DIR/T4-direct-enable.txt"
-    else
-        warn "с enable-seq зелёный не виден (возможно, 0x39/0x3c выключают подсветку на этой ревизии)"
-        echo "— B: зелёный не виден" >> "$OUT_DIR/T4-direct-enable.txt"
-    fi
-
-    echo "— C) disable (0x3c 20 00 00) + пауза…" >> "$OUT_DIR/T4-direct-enable.txt"
-    run_kbc raw "$PID_USB" feature-send "$(packet_small 3C 20 00 00)" >> "$OUT_DIR/T4-direct-enable.txt" 2>&1 || true
-    sleep 2
-    if ask_yn "C) после disable подсветка погасла?"; then
-        ok "disable работает (свет погашен)"
-        echo "— C: свет погашен после disable" >> "$OUT_DIR/T4-direct-enable.txt"
-    else
-        warn "свет не погас после disable"
-        echo "— C: свет не погас" >> "$OUT_DIR/T4-direct-enable.txt"
-    fi
-    # В любом случае погасим штатно: чёрный кадр (память не трогаем)
-    run_kbc raw "$PID_USB" feature-send "$(packet_direct_frame '00 00 00' 122)" >> "$OUT_DIR/T4-direct-enable.txt" 2>&1 || true
+    # Гасим штатно: чёрный кадр, память не трогаем.
+    run_kbc raw "$PID_USB" feature-send "$(packet_direct_frame '00 00 00' 122)" >> "$OUT_DIR/T2-direct-frame.txt" 2>&1 || true
     ok "завершено (последний чёрный кадр)"
-}
-
-# T5: поиск начала эффект-таблицы (offset 58 vs 64) — read-only дифф снимков
-t5_effect_table() {
-    hdr "T5: эффект-таблица — дифф снимков при Fn+\\ и Fn+Вниз"
-    printf '\nT5: дифф снимков конфига (поиск offset эффект-таблицы: 58 vs 64)\n\n' > "$OUT_DIR/T5-effect-table.txt"
-
-    local base a b
-    base="$(snapshot_config)"
-    [ -n "$base" ] || { warn "конфиг не прочитался — тест невозможен"; return 0; }
-    printf '0: BASELINE  %s\n' "$base" > "$OUT_DIR/T5-effect-table.txt"
-
-    if ! ask_yn "T5: нажмите Fn+\\ (сменить эффект), затем ответьте — снимки сравним (read-only, ничего не пишем)"; then
-        echo "T5 пропущен" >> "$OUT_DIR/T5-effect-table.txt"
-        return 0
-    fi
-    sleep 2
-    a="$(snapshot_config)"
-    printf '1: AFTER-FN-BACKSLASH  %s\n' "$a" >> "$OUT_DIR/T5-effect-table.txt"
-
-    if ! ask_yn "Затем нажмите Fn+СтрелкаВниз (яркость вниз), затем ответьте — ещё один снимок"; then
-        echo "T5 (часть 2) пропущен" >> "$OUT_DIR/T5-effect-table.txt"
-    else
-        sleep 2
-        b="$(snapshot_config)"
-        printf '2: AFTER-FN-DOWN  %s\n' "$b" >> "$OUT_DIR/T5-effect-table.txt"
-    fi
-
-    diff_snaps() { # $1=файл-лог, $2=имя A, $3=строка A, $4=имя B, $5=строка B
-        local A="$2" B="$4"
-        local i old new
-        printf '\nДифф %s → %s (по полям; поле n = data[n-9]):\n' "$A" "$B" >> "$OUT_DIR/T5-effect-table.txt"
-        old="$(printf '%s' "$3")"; new="$(printf '%s' "$5")"
-        diff <(printf '%s' "$old" | tr ' ' '\n') <(printf '%s' "$new" | tr ' ' '\n') \
-            >> "$OUT_DIR/T5-effect-table.txt" 2>&1 || {
-            printf '  (поля идентичны или одной строки нет)\n' >> "$OUT_DIR/T5-effect-table.txt"
-        }
-    }
-
-    diff_snaps "$OUT_DIR/T5-effect-table.txt" "BASELINE" "$base" "AFTER-FN-BACKSLASH" "$a"
-    [ -n "${b:-}" ] && diff_snaps "$OUT_DIR/T5-effect-table.txt" "AFTER-FN-BACKSLASH" "$a" "AFTER-FN-DOWN" "$b"
-
-    local changed
-    changed="$(grep -c '^[<>]' "$OUT_DIR/T5-effect-table.txt" || true)"
-    ok "диффы сохранены (изменилось полей: $changed) → $OUT_DIR/T5-effect-table.txt"
-    echo "Подсказка: если эффект-таблица начинается с offset 58, дифф Fn+Вниз покажет поля 67+; если 64 — поля 73+."
-    echo "(поле n строки = data[n-9]; data[58] = поле 67, data[64] = поле 73)"
 }
 
 # ---------- summary ----------
@@ -529,8 +312,7 @@ make_summary() {
         echo
         echo "Ключевые факты:"
         echo "  boot-интерфейс: ${BOOT_HIDRAW:-(не найден)}"
-        echo "  self-define-селектор (T2): ${FOUND_SD:-не найден/не тестировался}"
-        echo "  write-тесты:   $([ "$WRITE_TESTS" = "1" ] && [ "$AUTO" != "1" ] && echo 'запускались T1–T5' || echo 'НЕ запускались (--write-tests + без --auto)')"
+        echo "  write-тесты:   $([ "$WRITE_TESTS" = "1" ] && [ "$AUTO" != "1" ] && echo 'запускались T1/T2' || echo 'НЕ запускались (--write-tests + без --auto)')"
     } > "$OUT_DIR/10-svodka.txt"
     cat "$OUT_DIR/10-svodka.txt"
 }
@@ -571,14 +353,11 @@ collect_readonly
 if [ "$WRITE_TESTS" = "1" ]; then
     warn "Включены write-тесты — они ПИШУТ в клавиатуру, но каждый шаг восстанавливает исходные данные"
     warn "Маркер 5A A5 (data[126..127]) не трогается; конфиг/цвета восстанавливаются"
-    if ! ask_yn "Продолжить с write-тестами (T1–T5)?"; then
+    if ! ask_yn "Продолжить с write-тестами (T1/T2)?"; then
         warn "write-тесты отменены"
     else
         t1_config_roundtrip
-        t2_selfdefine_hunt
-        t3_indicators
-        t4_direct_enable
-        t5_effect_table
+        t2_direct_frame
     fi
 else
     warn "write-тесты не запущены (нужен флаг --write-tests)"

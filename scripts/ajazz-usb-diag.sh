@@ -4,10 +4,12 @@
 #
 # Скрипт НИЧЕГО не пишет в клавиатуру. Он выполняет только GET-команды:
 #   kbc list / info / probe / battery
-#   kbc ajazz-diag   — read-only дамп протокола (device-info, LED-эффект,
-#                      game-mode, custom-LED буфер, keymap Default/FN1 +
-#                      заводские матрицы, макросы; команды 16/17/19/20/21/22/28/31)
-#   kbc remap --list — читаемая карта keymap (GET_KEY/GET_FN_KEY)
+#   kbc ajazz-diag   — read-only дамп протокола: device-info, LED-эффект,
+#                      game-mode, custom-LED, legacy keymap/матрицы (могут
+#                      отсутствовать), кэш макросов текущего процесса
+#   kbc remap --list — карта keymap: у Ajazz это захардкоженная заводская
+#                      base-раскладка из data/ajazz/rgb-keyboard.xml (81 клавиша),
+#                      НЕ чтение из прошивки (журнал 10.116/10.117)
 # Записи (kbc save / rgb --light-* / set-* / time / screen / remap без --list)
 # скрипт НЕ выполняет.
 #
@@ -109,7 +111,7 @@ collect() {
         echo "  [!] kbc ajazz-diag завершился с ошибкой — вывод сохранён как есть" >&2
     fi
 
-    echo "[6] kbc remap --list — читаемая карта keymap (Default+FN1)"
+    echo "[6] kbc remap --list — карта keymap (у Ajazz: factory base из XML)"
     kbc remap "$DEVICE" --list > "$dir/06-keymap-list.txt" 2>&1 \
         || echo "# kbc remap --list: не удалось (keymap-чтение не поддержано)" > "$dir/06-keymap-list.txt"
 
@@ -132,19 +134,21 @@ collect() {
         echo "Что проверять:"
         echo "  * 01-kbc-list.txt   — видит ли сканер клавиатуру (PID ревизии 8009/800A/8099)"
         echo "  * 02-info.txt       — модель, подключение, батарея"
-        echo "  * 03-probe.txt      — интерфейсы/usage pages (ожидание: control 0xFF13, data 0xFF68, TFT 0xFF67)"
+        echo "  * 03-probe.txt      — интерфейсы/usage pages (ожидание: control 0xFF13 и data 0xFF68;"
+        echo "                        отдельного TFT-интерфейса 0xFF67 НЕТ — TFT идёт через 0xFF13 + 0xFF68)"
         echo "  * 04-battery.txt    — заряд (у Ajazz USB читается, device-info[17])"
         echo "  * 05-ajazz-diag.txt — ГЛАВНОЕ: device_info/led_effect/game_mode/custom_led/"
-        echo "                        keymap_*/macros_* (ключ=hex; *_error=… — команда не ответила)"
-        echo "  * 06-keymap-list.txt — читаемая карта keymap Default+FN1 (GET_KEY/GET_FN_KEY)"
+        echo "                        legacy keymap_* и кэш макросов (ключ=hex; *_error=… — команда не ответила)"
+        echo "  * 06-keymap-list.txt — factory base-раскладка из XML, не чтение прошивки"
         echo "  * 07-lsusb.txt      — дерево USB (0C45:…)"
         echo "  * 08-uevent.txt     — usage pages hidraw"
         echo
         echo "Подсказки по разбору:"
         echo "  * батарея:   строка battery= в 05-ajazz-diag.txt (0..100)"
         echo "  * эффект:    led_effect_mode=0xNN (0x00..0x13 — аппаратные, 0x80 — Custom)"
-        echo "  * если все секции *_error=Protocol — прошивка отвечает не на cmd 0xAA/0x55:"
-        echo "    пришлите 03-probe.txt и 08-uevent.txt, это тоже важный результат."
+        echo "  * legacy-секции keymap_*/game_mode/custom_led часто дают *_error — это ожидаемо:"
+        echo "    рабочий канал — 0xFF13 (65 б: 0x00 + 64), а не старые AA/55-кадры 0xFF68."
+        echo "    Пришлите 03-probe.txt и 08-uevent.txt — это тоже важный результат."
     } > "$dir/09-сводка.txt"
 
     echo "Готово. Данные в: $dir"

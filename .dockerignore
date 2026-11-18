@@ -1,0 +1,9 @@
+# --- Контекст Docker-сборки Flatpak ---
+# Без этого в образ попадают 4 ГБ target/ и прочие локальные артефакты.
+.git
+target
+result*
+flatpak-repo
+.flatpak-builder
+*.local.toml
+*.bak

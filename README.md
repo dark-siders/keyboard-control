@@ -24,7 +24,7 @@
 - `keyboard-center` — GUI на GTK4 + Libadwaita (подсветка, пресеты, экран Ajazz, раскладка, трей);
 - `kbc` — CLI для скриптов и быстрых операций.
 
-Разрабатывается и тестируется на **NixOS**, но собирается и на других дистрибутивах (Fedora — через `fedora.sh`). Код на Rust, лицензия MIT.
+Разрабатывается и тестируется на **NixOS**, но собирается и на других дистрибутивах (Fedora — через `fedora.sh`, локальный Flatpak — через `flatpak/build.sh`). Код на Rust, лицензия MIT.
 
 ## Поддерживаемые клавиатуры
 
@@ -76,7 +76,7 @@ kbc list            # видит клавиатуры после перелог�
 keyboard-center     # GUI
 ```
 
-Home Manager, сборку без флейка, dev-shell и Fedora — см. [docs/install.md](docs/install.md). Проверить доступ без перелогина: `sg plugdev -c "kbc list"`.
+Home Manager, сборку без флейка, dev-shell, Fedora и локальный Flatpak — см. [docs/install.md](docs/install.md). Проверить доступ без перелогина: `sg plugdev -c "kbc list"`.
 
 ## Примеры команд
 
@@ -116,6 +116,7 @@ keyboard-control/
 ├── nix/                      # NixOS- и Home Manager-модули
 ├── flake.nix / default.nix   # сборка через Nix
 ├── Makefile / fedora.sh      # сборка и установка без nix
+├── flatpak/                  # локальный Flatpak (манифест, офлайн-crates, сборка)
 ├── 99-keyboard-center.rules  # доступ к hidraw
 └── data/                     # иконка, .desktop, прошивка, раскладка Ajazz
 ```
@@ -124,7 +125,7 @@ keyboard-control/
 
 | Файл | Что внутри |
 |---|---|
-| [docs/install.md](docs/install.md) | все варианты установки (NixOS, Home Manager, nix-build, Fedora) |
+| [docs/install.md](docs/install.md) | все варианты установки (NixOS, Home Manager, nix-build, Fedora, локальный Flatpak) |
 | [docs/cli.md](docs/cli.md) | справочник `kbc`, демон, TOML-пресеты |
 | [docs/devices.md](docs/devices.md) | VID/PID, статус устройств, ограничения |
 | [docs/f99-guide.md](docs/f99-guide.md) | протокол и тесты AULA F99 |

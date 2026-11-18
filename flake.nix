@@ -132,6 +132,20 @@
             pkgs.udev
           ];
         };
+
+        # Временная оболочка для локальной Flatpak-сборки (flatpak/build.sh).
+        # Ничего не ставится в профиль: pkgs берутся из зафиксированного
+        # nixos-26.05, рантаймы Flatpak ставятся отдельно в --user.
+        devShells.flatpak = pkgs.mkShell {
+          name = "keyboard-center-flatpak";
+          packages = [
+            pkgs.flatpak-builder
+            pkgs.flatpak
+            pkgs.desktop-file-utils
+            pkgs.curl
+            (pkgs.python312.withPackages (p: [ p.tomlkit p.aiohttp ]))
+          ];
+        };
       }
     )
     // rec {

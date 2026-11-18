@@ -218,10 +218,9 @@ collect() {
             kbc raw "$pid_auto" feature-get 06 520
         } > "$dir/06-color-table.txt" 2>&1 || true
 
-        # 7-8. Дампы keymap-таблиц (0x83): ремап F99 НЕ ревёрснут (10.66), этот
-        #       read-запрос — единственный способ проверить, читается ли на F99
-        #       канал ключевых карт (Default/FN1), знакомый нам по F75 (10.62).
-        #       Read-only: пишущая команда 0x03 в этом сборе НЕ используется.
+        # 7-8. Дампы keymap-таблиц (0x83): чтение Default/FN1 работает и на F75,
+        #       и на F99 (10.62/10.75); запись у F99 прошивкой не принимается
+        #       (10.82, read-only). Read-only: команда 0x03 в этом сборе НЕ используется.
         echo "[7] дамп keymap Default (feature 0x83, слой 0)"
         {
             echo "# read-запрос keymap Default (read-only; write 0x03 не используется)"
@@ -698,9 +697,10 @@ EOF
         fi
     fi
 
-    # 12. Читаемая карта keymap (Default + FN1) — работает и на F99 (0x83,
-    #     журнал 10.62/10.70), и на Ajazz (GET_KEY/GET_FN_KEY). Вывод клиентской
-    #     команды `kbc remap --list` (read-only; запись в этом сборе не ведётся).
+    # 12. Карта keymap (Default + FN1) через `kbc remap --list` (read-only;
+    #     запись в этом сборе не ведётся). У AULA — чтение прошивки (0x83,
+    #     журнал 10.62/10.70); у Ajazz — захардкоженная factory base-раскладка
+    #     из data/ajazz/rgb-keyboard.xml, НЕ чтение из клавиатуры (10.116/10.117).
     echo "[12] карта keymap (kbc remap --list, pid=$pid_auto)"
     if [[ -n "$pid_auto" ]]; then
         kbc remap "$pid_auto" --list > "$dir/12-keymap-list.txt" 2>&1 \
@@ -709,9 +709,9 @@ EOF
         echo "устройство не найдено в kbc list" > "$dir/12-keymap-list.txt"
     fi
 
-    # 12b. Ajazz: read-only дамп протокола (kbc ajazz-diag) — device-info, LED,
-    #      game-mode, custom-LED, keymap Default/FN1 + заводские матрицы, макросы.
-    #      Только GET-команды, ничего не пишет. Для AULA — не применимо.
+    # 12b. Ajazz: read-only дамп (kbc ajazz-diag) — device-info, LED, game-mode,
+    #      custom-LED, legacy keymap/матрицы (обычно *_error) и кэш макросов
+    #      текущего процесса. Только GET-команды, ничего не пишет. Для AULA — не применимо.
     if [[ "$DEVICE" == "ajazz" && -n "$pid_auto" ]]; then
         echo "[12b] kbc ajazz-diag (read-only дамп Ajazz)"
         kbc ajazz-diag "$pid_auto" > "$dir/28-ajazz-diag.txt" 2>&1 \
@@ -745,7 +745,7 @@ EOF
         echo "  * 07-keymap-default   — keymap Default (0x83): читается ли канал ремапа"
         echo "  * 08-keymap-fn1       — keymap FN1 (0x83)"
         echo "  * 09/10/11-конфиг     — снимки до/после + дифф (индикаторы Caps/Num/Scroll)"
-        echo "  * 12-keymap-list.txt  — читаемая карта keymap Default+FN1 (kbc remap --list)"
+        echo "  * 12-keymap-list.txt  — карта keymap: у AULA чтение 0x83, у Ajazz factory base из XML"
         echo "  * 28-ajazz-diag.txt   — Ajazz: read-only дамп протокола (kbc ajazz-diag; только GET)"
         echo "  * 13/14-lsusb-uevent  — дерево USB и usage pages hidraw"
         echo "  * 16/17/18 — F99: config remap до/после/дифф (B2.5, запись ремапа в софте)"
