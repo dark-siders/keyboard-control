@@ -25,6 +25,14 @@ mkdir -p "$CACHE"
 # org.gnome.Sdk//49 зависит от freedesktop 25.08, поэтому Rust extension
 # берётся ветки 25.08 (не 49).
 # Platform нужно ставить явно: Sdk//49 сам по себе его не тянет.
+# У пользовательской установки Flatpak может не быть НИ ОДНОГО remote (даже
+# если системный flathub есть) — тогда `flatpak install --user flathub …`
+# падает с «не найдено удаленных ссылок». Добавляем его явно.
+if ! flatpak remote-info --user flathub >/dev/null 2>&1; then
+    echo "Добавляю flathub в пользовательскую установку Flatpak…"
+    flatpak remote-add --user --if-not-exists flathub \
+        https://flathub.org/repo/flathub.flatpakrepo
+fi
 for runtime in "$PLATFORM" "$SDK" "$RUST_EXT"; do
     if ! flatpak info "$runtime" >/dev/null 2>&1; then
         echo "Устанавливаю $runtime в пользовательскую установку Flatpak…"
