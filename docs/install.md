@@ -240,6 +240,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 Скрипт:
 
 - берёт `flatpak-builder`, `flatpak`, `desktop-file-utils`, Python-генератор cargo-источников из временной оболочки `nix develop .#flatpak` (nixpkgs зафиксирован в `flake.lock`, **ничего не ставится в профиль**);
+- если в пользовательской установке Flatpak нет remote `flathub`, добавляет его сам (системного remote недостаточно — `flatpak install --user flathub …` иначе не находит источник);
 - ставит в пользовательскую установку Flatpak `org.gnome.Platform//49`, `org.gnome.Sdk//49` и `org.freedesktop.Sdk.Extension.rust-stable//25.08` (Platform указываем явно — `Sdk//49` не тянет его автоматически; ветка extension — 25.08, потому что GNOME 49 построен на freedesktop 25.08);
 - собирает офлайн из `flatpak/generated-sources.json` (271 crate из `Cargo.lock`) — сети при сборке не нужны;
 - устанавливает пакет через `flatpak install --user`.
@@ -250,17 +251,26 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 UPDATE_SOURCES=1 ./flatpak/build.sh
 ```
 
-Альтернатива без Nix — `flatpak/Dockerfile`: образ готовит `flatpak-builder` и SDK, а сборка идёт внутри Fedora-контейнера (для `bubblewrap` нужен `--privileged`):
+Альтернатива без Nix — `flatpak/Dockerfile`: образ готовит `flatpak-builder` и SDK, а сборка идёт внутри Fedora-контейнера (для `bubblewrap` нужен `--privileged`). **Пакет только собирается, но не устанавливается** — на выходе один переносимый файл:
 
 ```sh
 docker build -f flatpak/Dockerfile -t keyboard-center-flatpak .
 docker run --rm --privileged -v "$PWD:/out" keyboard-center-flatpak
-flatpak install --user -y ./flatpak-repo ru.darksiders.KeyboardCenter
 ```
 
-Результат — локальный репозиторий `./flatpak-repo` в каталоге проекта (уже закрыт `.gitignore`, вместе с `.flatpak-builder/`). `.dockerignore` не даёт тащить в образ локальный `target/` (там гигабайты артефактов).
+Если сборка через BuildKit падает на `failed to fetch anonymous token` / TLS-timeout при обращении к `fedora:42`, используйте legacy-сборщик: `DOCKER_BUILDKIT=0 docker build …` (образ и кэш слоёв при этом переиспользуются). Файл на выходе получается владельцем того пользователя, который смонтировал `/out`.
 
-Проверено на 2026-11-18: `nix flake check --no-build` зелёный, `nix develop .#flatpak` даёт `flatpak-builder 1.4.4`, манифест проходит `--show-manifest`, Docker-сборка компилирует оба бинарника и экспортирует пакет; установка из локального репозитория и `kbc --help` внутри песочницы работают. GUI визуально не проверялся.
+Результат — `./ru.darksiders.KeyboardCenter.flatpak` в каталоге проекта (уже закрыт `.gitignore`). Этот файл можно:
+
+- установить вручную: `flatpak install --user ./ru.darksiders.KeyboardCenter.flatpak` (при установке Flatpak сам предложит поставить недостающие `org.gnome.Platform//49` и extension из `flathub`; remote `flathub` должен быть добавлен);
+- приложить к странице релизов GitLab/GitHub как готовый артефакт — пользователю достаточно скачать его и выполнить ту же команду `flatpak install`.
+
+Внутри контейнера репозиторий и intermediate-файлы живут в `/tmp`, наружу отдаётся только bundle — локальный `./flatpak-repo` больше не создаётся. `.dockerignore` не даёт тащить в образ локальный `target/` (там гигабайты артефактов). Хост-udev-правила `99-keyboard-center.rules` по-прежнему обязательны (см. шаг выше) — bundle их не ставит.
+
+> [!NOTE]
+> Путь `./flatpak/build.sh` (через Nix) по-прежнему собирает **и сразу устанавливает** пакет — он оставлен как «быстрый локальный» вариант. Если нужен отдельный файл для релиза, используйте Docker-вариант выше.
+
+Проверено на 2026-11-18: `nix flake check --no-build` зелёный, `nix develop .#flatpak` даёт `flatpak-builder 1.4.4`, манифест проходит `--show-manifest`; Docker-сборка компилирует оба бинарника и создаёт `.flatpak`-бандл, установка этого бандла в изолированную пользовательскую установку Flatpak проходит, `flatpak info` показывает ожидаемые ID/ветку/разрешения. Установленный на хосте пакет при этом не изменялся. GUI визуально не проверялся.
 
 **Запуск:**
 
@@ -270,7 +280,7 @@ flatpak run --command=kbc ru.darksiders.KeyboardCenter list
 flatpak run --command=kbc ru.darksiders.KeyboardCenter daemon --preset default
 ```
 
-**Разрешения манифеста:** `--device=all` (доступ к `/dev/hidraw*`), `--socket=pulseaudio` (аудио-реактив), `--share=ipc` + wayland/fallback-x11 (GUI), `--talk-name=org.kde.StatusNotifierWatcher` и `--own-name=org.kde.*` (трей SNI: имя имеет вид `org.kde.StatusNotifierItem-<PID>-<ID>`, а шаблон с дефисом `org.kde.StatusNotifierItem-*` Flatpak отвергает; широкое `org.kde.*` — рекомендованный документами workaround). `--filesystem=home` **не выдаётся**: пресеты и кэш иконок живут в `~/.var/app/ru.darksiders.KeyboardCenter/`.
+**Разрешения манифеста:** `--device=all` (доступ к `/dev/hidraw*`), `--socket=pulseaudio` (аудио-реактив), `--share=ipc` + wayland/fallback-x11 (GUI), `--talk-name=org.kde.StatusNotifierWatcher` и `--own-name=org.kde.*` (трей SNI: имя имеет вид `org.kde.StatusNotifierItem-<PID>-<ID>`, а шаблон с дефисом `org.kde.StatusNotifierItem-*` Flatpak отвергает; широкое `org.kde.*` — рекомендованный документами workaround), плюс `--own-name=org.darkside.keyboard-center` — внутренний `APP_ID` GTK-приложения из `src/gui/app.rs`; без него GUI не стартует («Failed to register: ServiceUnknown»). `--filesystem=home` **не выдаётся**: пресеты и кэш иконок живут в `~/.var/app/ru.darksiders.KeyboardCenter/`.
 
 **Ограничения Flatpak-варианта:**
 

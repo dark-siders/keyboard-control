@@ -10,6 +10,7 @@ venv/
 # --- Артефакты локальной Flatpak-сборки (Docker-вариант) ---
 /flatpak-repo/
 /.flatpak-builder/
+/ru.darksiders.KeyboardCenter.flatpak
 
 # --- Конфиденциальные локальные данные ---
 *.local.toml

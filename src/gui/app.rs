@@ -84,8 +84,8 @@ fn build_ui(app: &adw::Application) {
     stack.add_titled(&presets_page, Some("presets"), "Расширенные настройки пресетов");
     stack.add_titled(&km_page, Some("engine"), "Клавиши");
     stack.add_titled(&screen_page, Some("screen"), "Экран");
-    stack.add_titled(&settings_page, Some("settings"), "Настройки");
     stack.add_titled(&sleep_page, Some("sleep"), "Таймаут режима сна");
+    stack.add_titled(&settings_page, Some("settings"), "Настройки");
 
     // Сайдбар
     let sidebar = build_sidebar(&stack);
@@ -297,8 +297,8 @@ fn build_sidebar(stack: &gtk::Stack) -> gtk::Box {
         ("presets", "Расширенные настройки пресетов"),
         ("engine", "Клавиши"),
         ("screen", "Экран"),
-        ("settings", "Настройки"),
         ("sleep", "Таймаут режима сна"),
+        ("settings", "Настройки"),
     ];
 
     for (name, label) in pages {

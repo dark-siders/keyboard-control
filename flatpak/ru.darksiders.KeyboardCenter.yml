@@ -25,6 +25,10 @@ finish-args:
   # SNI-имя имеет вид org.kde.StatusNotifierItem-<PID>-<ID>; точный префикс
   # с дефисом Flatpak не принимает, поэтому по докам Flatpak берём org.kde.*.
   - --own-name=org.kde.*
+  # GTK-приложение внутри использует СВОЙ APP_ID (src/gui/app.rs), а не ID
+  # пакета. Flatpak по умолчанию разрешает владеть только своим ID — без этой
+  # строки GUI падает при старте с «Failed to register: ServiceUnknown».
+  - --own-name=org.darkside.keyboard-center
 
 cleanup:
   - /include
@@ -40,6 +44,9 @@ modules:
         CARGO_HOME: /run/build/keyboard-center/cargo
         CARGO_TARGET_DIR: /run/build/keyboard-center/target
         CARGO_NET_OFFLINE: 'true'
+        # Вложенный sandbox (Docker → flatpak-builder) даёт rustc узкий стек;
+        # без этого компиляция `exr` падает с SIGSEGV внутри LLVM.
+        RUST_MIN_STACK: '16777216'
     build-commands:
       - cargo fetch --offline --locked --manifest-path Cargo.toml
       - cargo build --offline --release --locked --bins
