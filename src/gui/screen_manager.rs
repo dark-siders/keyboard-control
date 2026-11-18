@@ -37,7 +37,17 @@ pub fn build_screen_manager(
     let subtitle = gtk::Label::new(Some("Загрузите картинку или GIF-анимацию на экранчик клавиатуры (128×128)"));
     subtitle.add_css_class("dim-label");
     subtitle.set_halign(gtk::Align::Start);
+    subtitle.set_wrap(true);
     panel.append(&subtitle);
+
+    // Подсказка по форматам и подключению (наши TFT-наработки).
+    let hint = gtk::Label::new(Some(
+        "Форматы: GIF (анимация) или PNG/JPEG/BMP (один кадр). TFT доступен только по USB (0C45:8009); данные иконки/VOL не затрагиваются.",
+    ));
+    hint.add_css_class("dim-label");
+    hint.set_wrap(true);
+    hint.set_halign(gtk::Align::Start);
+    panel.append(&hint);
 
     // Кнопка выбора файла
     let file_btn = gtk::Button::with_label("Выбрать изображение…");
@@ -74,6 +84,11 @@ pub fn build_screen_manager(
     anim_label.add_css_class("caption");
     anim_label.set_halign(gtk::Align::Start);
 
+    // Статус последней операции (прошивка/время).
+    let status_label = gtk::Label::new(Some(""));
+    status_label.set_wrap(true);
+    status_label.set_halign(gtk::Align::Start);
+
     // Кнопки
     let actions_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let send_btn = gtk::Button::with_label("Прошить на экран");
@@ -81,9 +96,6 @@ pub fn build_screen_manager(
     send_btn.set_sensitive(false);
     let time_btn = gtk::Button::with_label("Синхронизировать время");
     time_btn.set_tooltip_text(Some("Установить время/дату ПК на экран клавиатуры"));
-    let brightness_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 255.0, 1.0);
-    brightness_scale.set_value(200.0);
-    brightness_scale.set_width_request(180);
 
     actions_row.append(&send_btn);
     actions_row.append(&time_btn);
@@ -93,15 +105,7 @@ pub fn build_screen_manager(
     panel.append(&preview);
     panel.append(&info_label);
     panel.append(&anim_label);
-
-    let brightness_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let b_label = gtk::Label::new(Some("Яркость экрана:"));
-    b_label.add_css_class("dim-label");
-    brightness_row.append(&b_label);
-    brightness_row.append(&brightness_scale);
-    let b_apply = gtk::Button::with_label("Применить");
-    brightness_row.append(&b_apply);
-    panel.append(&brightness_row);
+    panel.append(&status_label);
     panel.append(&actions_row);
 
     // --- Обработчики ----------------------------------------------
@@ -113,6 +117,8 @@ pub fn build_screen_manager(
         info_label,
         #[strong]
         anim_label,
+        #[strong]
+        status_label,
         #[strong]
         send_btn,
         #[strong]
@@ -140,10 +146,13 @@ pub fn build_screen_manager(
                 #[strong]
                 anim_label,
                 #[strong]
+                status_label,
+                #[strong]
                 anim_state,
                 #[strong]
                 send_btn,
                 async move {
+                    status_label.set_text("");
                     match future.await {
                         Ok(file) => {
                             let Some(path) = file.path() else {
@@ -161,19 +170,27 @@ pub fn build_screen_manager(
                                             *preview_img.borrow_mut() = Some(image::DynamicImage::ImageRgba8(img));
                                             preview.queue_draw();
                                         }
+                                        // Размер полезной нагрузки и число HID-блоков (официальный путь).
+                                        let payload = 256 + 32768 * frames;
+                                        let blocks = (payload + 4095) / 4096;
                                         if frames > 1 {
                                             info_label.set_text(&format!("Файл: {}", path.display()));
-                                            anim_label.set_text(&format!("GIF: {frames} кадров, ~{dur} мс"));
+                                            anim_label.set_text(&format!(
+                                                "GIF: {frames} кадров, ~{dur} мс · {payload} Б · {blocks} блоков"
+                                            ));
                                         } else {
                                             info_label.set_text(&format!("Статичное изображение: {}", path.display()));
-                                            anim_label.set_text("1 кадр");
+                                            anim_label.set_text(&format!("1 кадр · {payload} Б · {blocks} блоков"));
                                         }
                                         *anim_state.borrow_mut() = Some(anim);
                                         send_btn.set_sensitive(true);
+                                        status_label.set_text("Готово к прошивке");
                                     }
                                     Err(e) => {
                                         info_label.set_text("Ошибка конвертации");
                                         anim_label.set_text(&format!("{e}"));
+                                        status_label.set_text("Не удалось подготовить файл");
+                                        send_btn.set_sensitive(false);
                                     }
                                 },
                                 Err(e) => {
@@ -200,9 +217,10 @@ pub fn build_screen_manager(
         info_label,
         #[strong]
         anim_label,
+        #[strong]
+        status_label,
         move |_| {
-        let anim = anim_state.borrow().clone();
-        if let Some(anim) = anim {
+            let Some(anim) = anim_state.borrow().clone() else { return };
             let fetcher3 = fetcher2.clone();
             glib::MainContext::default().spawn_local(clone!(
                 #[strong]
@@ -211,11 +229,23 @@ pub fn build_screen_manager(
                 info_label,
                 #[strong]
                 anim_label,
+                #[strong]
+                status_label,
                 async move {
-                if let Some(dev) = fetcher3() {
+                    let Some(dev) = fetcher3() else {
+                        status_label.set_text("Устройство не подключено");
+                        return;
+                    };
+                    // TFT-канал 0xFF68/0xFF13 есть только у проводной клавиатуры.
+                    if dev.connection_type() != crate::types::ConnectionType::Usb {
+                        status_label.set_text(
+                            "TFT-экран доступен только по USB — подключите клавиатуру напрямую",
+                        );
+                        return;
+                    }
+                    status_label.set_text("Передаём данные на экран…");
                     let result = if anim.is_animated() {
-                        // GIF — вся анимация на экран (set_screen_animation,
-                        // единица задержки 2 мс, журнал 10.61).
+                        // GIF — вся анимация одним payload (официальный путь TFT).
                         let frames: Vec<crate::types::ScreenFrame> = anim
                             .frames
                             .iter()
@@ -238,36 +268,37 @@ pub fn build_screen_manager(
                         dev.set_screen_image(sf)
                     };
                     match result {
-                        Ok(_) => info_label.set_text("Изображение передано на экран"),
+                        Ok(_) => {
+                            info_label.set_text("Изображение передано на экран");
+                            status_label.set_text("Готово — проверьте экран клавиатуры");
+                        }
                         Err(e) => {
                             eprintln!("ошибка прошивки экрана: {e}");
                             anim_label.set_text(&format!("Ошибка прошивки: {e}"));
+                            status_label.set_text("Ошибка прошивки");
                         }
                     }
                 }
-            }));
+            ));
         }
-    }));
+    ));
 
     // Синхронизация времени
     let fetcher4 = fetcher.clone();
-    time_btn.connect_clicked(move |_| {
-        if let Some(dev) = fetcher4() {
-            let _ = dev.sync_system_time();
-        }
-    });
-
-    // Яркость экрана
-    let fetcher5 = fetcher.clone();
-    b_apply.connect_clicked(clone!(
+    time_btn.connect_clicked(clone!(
         #[strong]
-        brightness_scale,
+        status_label,
         move |_| {
-        let level = brightness_scale.value() as u8;
-        if let Some(dev) = fetcher5() {
-            let _ = dev.set_screen_brightness(level);
+            if let Some(dev) = fetcher4() {
+                match dev.sync_system_time() {
+                    Ok(_) => status_label.set_text("Время синхронизировано"),
+                    Err(e) => status_label.set_text(&format!("Ошибка синхронизации времени: {e}")),
+                }
+            } else {
+                status_label.set_text("Устройство не подключено");
+            }
         }
-    }));
+    ));
 
     panel
 }

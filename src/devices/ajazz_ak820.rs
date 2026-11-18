@@ -4,18 +4,19 @@
 // barneygaumer-dot/ajazz820p_utils, fpb/ajazz-ak820-pro.
 // Подсветка и время/сон — через рабочий control-канал 0xFF13 (feature reports,
 // journal 10.106: подтверждён на нашем железе 0C45:8009).
-// TFT-экран — ДВА канала (2026-11-17, PR Beattrey/ajazz-ak820-config#2):
-// control 0xFF13 (`04 18` START → `04 72` IMAGE_CFG → `04 F0`/`04 02`) и
-// data 0xFF68 (output-репорты ровно 4096 б + обязательный ACK `01 5A 02 …`).
-// Прежний поиск `0xFF67` был неверным: этого интерфейса нет ни на 8009, ни в
-// референсах; `0xFF68` «не отвечал» только на GET — это write-only data-канал.
-// Статика: без 256-байтного заголовка, sub=0x02, 9×4096 б, FINISH 0xF0.
-// Анимация: 256-байтный заголовок, sub=0x03, SAVE 0x02 (без FINISH).
-// Железно подтверждено на ревизии 0C45:800A (PR #2); наша 0C45:8009 ожидает
-// живой проверки. Per-key и батарея — на 0xFF13 (журнал 10.115); заводская
-// base-раскладка захардкожена из ассета `data/ajazz/rgb-keyboard.xml`. Макросы
-// перенесены на 0xFF13 по рамке официального DeviceDriver.exe V1.0.0.5
-// (`04 19` → `04 15` → `04 02`, журнал 10.121); keymap-запись — задел.
+// TFT-экран — рабочий официальный путь (живое подтверждение владельца
+// 2026-11-18 на 0C45:8009, сборка 0.5.0-tft): START `04 18 01` →
+// CONFIG `04 72 01 <count LE>` ( count = число 4096-байтных блоков) →
+// N × 4096 б output-репортом 0xFF68 → COMMIT `04 02 00`. Никаких `0x30`,
+// `0xF0` и ACK на сами блоки — прошивка подтверждает только feature-команды
+// байтом [4]=01 (feature-get 0, 64). Буфер всегда несёт 256-байтный заголовок
+// (`[0]`=число кадров, `[1..]`=delay/2 с минимумом 1, хвост 0xFF, без
+// терминатора 0x00) и пиксели RGB565 в little-endian, пад 0xFF до 4096.
+// Интерфейса 0xFF67 нет; 0xFF68 — write-only data-канал (команды GET по
+// wsclx на нём не отвечают). Per-key и батарея — на 0xFF13 (журнал 10.115);
+// заводская base-раскладка захардкожена из `data/ajazz/rgb-keyboard.xml`.
+// Макросы перенесены на 0xFF13 по рамке официального DeviceDriver.exe
+// V1.0.0.5 (`04 19` → `04 15` → `04 02`, журнал 10.121); keymap — задел.
 //
 // 2.4G-донгл (PID 0xFDFD, usage page 0xFF60, MI_03/input3, journal 10.118):
 // протокол РЕСИВЕРА, а НЕ wsclx AA-кадры 0xFF68 (они лишь эхо-подтверждались).
@@ -122,9 +123,6 @@ mod ctl {
     pub const MACRO_SESSION: u8 = 0x19;
     /// Макросы: таблица index+data (official DeviceDriver.exe: `04 15`).
     pub const MACRO_DATA: u8 = 0x15;
-    /// Загрузка картинки на TFT (gohv `CMD_IMAGE`; Beattrey IMAGE_CFG):
-    /// `04 72 <sub>`, sub=0x02 — статика, sub=0x03 — анимация, count в [8..10].
-    pub const IMAGE: u8 = 0x72;
     /// Трейлер data-пакета (в последних двух байтах).
     pub const DELIM: (u8, u8) = (0xAA, 0x55);
     /// Usage page control-интерфейса, на котором живут эти команды.
@@ -148,32 +146,20 @@ mod ctl {
     pub const TABLE_BLOCKS: usize = TABLE_LEN / PACKET_LEN;
 }
 
-/// TFT-экран 128×128 (протокол gohv/AKS075, hardware-verified на 0C45:800A
-/// в PR Beattrey/ajazz-ak820-config#2). Управление идёт по `ctl`, пиксели —
-/// output-репортами data-интерфейса 0xFF68.
+/// TFT-экран 128×128: рабочий путь подтверждён владельцем 2026-11-18 на
+/// ревизии 0C45:8009 (official DeviceDriver.exe V1.0.0.5). Управление —
+/// feature-репортами 0xFF13, пиксели — output-репортом 0xFF68.
 mod tft {
-    /// usage page data-интерфейса (EP3 OUT, interface 2).
+    /// usage page write-only data-интерфейса (EP3 OUT, interface 2).
     pub const DATA_USAGE_PAGE: u16 = 0xFF68;
-    /// Preferred interface number data-канала.
-    pub const DATA_INTERFACE: i32 = 2;
-    /// Размер output-репорта объявлен в дескрипторе (4096 б). Именно он,
-    /// а не 4123 из gohv: WebHID на железе отверг 4123, 4096 работает.
-    pub const CHUNK_SIZE: usize = 4096;
-    /// 32768 б пикселей + 4096 б 0xFF-пада = 9 чанков на кадр (как в gohv).
-    pub const CHUNKS_PER_FRAME: usize = 9;
+    /// Размер output-репорта (дескриптор: 4096 б + ведущий report id).
+    pub const BLOCK_SIZE: usize = 4096;
     /// 128×128 RGB565 = 32768 б.
     pub const FRAME_BYTES: usize = 128 * 128 * 2;
-    /// Заголовок анимации (frame count + задержки + 0xFF-пад).
+    /// Заголовок слайдшоу: число кадров, задержки, 0xFF-пад.
     pub const HEADER_BYTES: usize = 256;
-    /// консервативный лимит PR #2 (прошивка поддерживает больше, но первые
-    /// загрузки маленькими кадрами безопаснее).
-    pub const MAX_FRAMES: usize = 20;
-    /// Таймаут ожидания ACK одного чанка (300 мс в AKS075/PR #2).
-    pub const ACK_TIMEOUT_MS: i32 = 300;
-    /// sub-команда IMAGE_CFG: статика (без 256-б заголовка, FINISH).
-    pub const SUB_STATIC: u8 = 0x02;
-    /// sub-команда IMAGE_CFG: анимация (256-б заголовок, SAVE).
-    pub const SUB_ANIMATED: u8 = 0x03;
+    /// Лимит прошивки (`tftMaxFrames`, официальный драйвер).
+    pub const MAX_FRAMES: usize = 30;
 }
 
 /// 2.4G-донгл (PID 0xFDFD, usage page 0xFF60, MI_03) — протокол ресивера.
@@ -1328,181 +1314,144 @@ impl AjazzAk820 {
         d
     }
 
-    /// Открыть data-интерфейс TFT (usage page 0xFF68, предпочтительно iface 2)
-    /// свежим HID-дескриптором. Это НЕ control-канал: он write-only, output
-    /// report объявлен длиной 4096 байт (PR #2, hardware-verified на 800A).
+    /// Командный пакет рабочего TFT-пути (official V1.0.0.5, живой тест
+    /// 2026-11-18): `[0]=0x04, [1]=cmd, [2]=SEQ, [8..10]=count LE`.
+    /// SEQ=1 для START/CONFIG, SEQ=0 для COMMIT.
+    fn tft_command_packet(cmd: u8, seq: u8, count: Option<u16>) -> [u8; ctl::PACKET_LEN] {
+        let mut p = Self::control_packet(cmd, seq, 0);
+        if let Some(count) = count {
+            p[8] = (count & 0xFF) as u8;
+            p[9] = (count >> 8) as u8;
+        }
+        p
+    }
+
+    /// Число 4096-байтных блоков для payload (256-байтный заголовок + кадры).
+    fn tft_block_count(payload_len: usize) -> usize {
+        payload_len.div_ceil(tft::BLOCK_SIZE)
+    }
+
+    /// Открыть write-only data-интерфейс TFT (usage page 0xFF68).
     fn open_tft_data(&self) -> Result<hidapi::HidDevice> {
         let api = hidapi::HidApi::new().map_err(Error::from)?;
-        let mut best_rank = 0u8;
-        let mut best_path: Option<Vec<u8>> = None;
-        for d in api.device_list() {
-            if d.vendor_id() != self.bridge.vid || d.product_id() != self.bridge.pid {
-                continue;
-            }
-            let p = d.path();
-            if p.to_bytes().is_empty() {
-                continue;
-            }
-            let rank = if d.usage_page() == tft::DATA_USAGE_PAGE {
-                2
-            } else if d.interface_number() == tft::DATA_INTERFACE {
-                1
-            } else {
-                0
-            };
-            if rank > best_rank {
-                best_rank = rank;
-                best_path = Some(p.to_bytes().to_vec());
-            }
-        }
-        let path = best_path.ok_or_else(|| {
-            Error::Protocol(format!(
-                "data-интерфейс TFT (usage 0x{:04X} / iface {}) не найден",
-                tft::DATA_USAGE_PAGE,
-                tft::DATA_INTERFACE
-            ))
-        })?;
-        let cstr = std::ffi::CString::new(path)
+        let info = api
+            .device_list()
+            .find(|d| {
+                d.vendor_id() == self.bridge.vid
+                    && d.product_id() == self.bridge.pid
+                    && d.usage_page() == tft::DATA_USAGE_PAGE
+            })
+            .ok_or_else(|| Error::Protocol("интерфейс 0xFF68 (TFT-блоки) не найден".into()))?;
+        let path = std::ffi::CString::new(info.path().to_bytes().to_vec())
             .map_err(|_| Error::Protocol("TFT путь содержит NUL".into()))?;
-        api.open_path(&cstr).map_err(Error::from)
+        api.open_path(&path).map_err(Error::from)
     }
 
-    /// Пиксели `ScreenFrame` приходят big-endian, прошивка ждёт little-endian
-    /// (PR #2: `00 F8` = красный). Меняем местами байты каждой пары RGB565.
-    fn tft_pixels_le(data_be: &[u8]) -> Result<Vec<u8>> {
-        if data_be.len() != tft::FRAME_BYTES {
-            return Err(Error::Protocol(format!(
-                "TFT: ожидается {} байт кадра, получено {}",
-                tft::FRAME_BYTES,
-                data_be.len()
-            )));
+    /// Отправить feature-команду TFT и дождаться подтверждения. Официальная
+    /// прошивка после `HidD_SetFeature` проверяет ответный байт `[4] == 1`
+    /// (живое железо: `feature-get 0 64` → `04 18 01 01`).
+    fn tft_feature_command(
+        dev: &hidapi::HidDevice,
+        cmd: u8,
+        seq: u8,
+        count: Option<u16>,
+    ) -> Result<()> {
+        let pkt = Self::tft_command_packet(cmd, seq, count);
+        let frame = Self::ctl_frame(&pkt); // 65 б: 0x00 + 64 логических
+        dev.send_feature_report(&frame).map_err(Error::from)?;
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut resp = [0u8; ctl::PACKET_LEN + 1];
+            if let Ok(n) = dev.get_feature_report(&mut resp) {
+                if n > 4 && resp[4] == 1 {
+                    return Ok(());
+                }
+            }
         }
-        let mut out = Vec::with_capacity(tft::FRAME_BYTES);
-        for pair in data_be.chunks_exact(2) {
-            out.push(pair[1]);
-            out.push(pair[0]);
-        }
-        Ok(out)
+        Err(Error::Protocol(format!(
+            "TFT: нет ack на команду 0x{cmd:02X} (ожидался байт [4]=01)"
+        )))
     }
 
-    /// Статическая картинка: чистые 32768 б RGB565 LE + 0xFF-пад до 9×4096.
-    /// **Без** 256-байтного заголовка — он нужен только анимации (PR #2,
-    /// gohv-framing, hardware-verified: `sub=0x02` → 9 чанков → `FINISH 0xF0`).
-    fn build_tft_static_payload(pixels_le: &[u8]) -> Result<Vec<u8>> {
-        if pixels_le.len() != tft::FRAME_BYTES {
+    /// Собрать буфер слайдшоу: 256-байтный заголовок, кадры в RGB565 LE и
+    /// `0xFF`-пад до кратного 4096. Чистая функция — тестируется без железа.
+    fn build_tft_payload(frames: &[ScreenFrame], delays_ms: &[u16]) -> Result<Vec<u8>> {
+        if frames.len() != delays_ms.len() || frames.is_empty() || frames.len() > tft::MAX_FRAMES {
             return Err(Error::Protocol(format!(
-                "TFT: статический кадр должен быть {} байт, получено {}",
-                tft::FRAME_BYTES,
-                pixels_le.len()
-            )));
-        }
-        let mut payload = vec![0xFFu8; tft::CHUNKS_PER_FRAME * tft::CHUNK_SIZE];
-        payload[..tft::FRAME_BYTES].copy_from_slice(pixels_le);
-        Ok(payload)
-    }
-
-    /// Анимация: 256-байтный заголовок `[N, delay/2 … , 0xFF-пад]` + кадры LE
-    /// + 0xFF-пад до границы 4096 б (AKS075, PR #2: `sub=0x03` → `SAVE 0x02`).
-    fn build_tft_animated_payload(frames_le: &[Vec<u8>], delays_ms: &[u16]) -> Result<Vec<u8>> {
-        let n = frames_le.len();
-        if n == 0 || n > tft::MAX_FRAMES || n != delays_ms.len() {
-            return Err(Error::Protocol(format!(
-                "TFT: анимация ожидает 1..={} кадров и столько же задержек, получено {} кадров / {} задержек",
+                "TFT: ожидается 1..={} кадров и столько же задержек, получено {} / {}",
                 tft::MAX_FRAMES,
-                n,
+                frames.len(),
                 delays_ms.len()
             )));
         }
-        let mut header = vec![0xFFu8; tft::HEADER_BYTES];
-        header[0] = n as u8;
+        let raw_len = tft::HEADER_BYTES + frames.len() * tft::FRAME_BYTES;
+        let mut payload = vec![0xFFu8; Self::tft_block_count(raw_len) * tft::BLOCK_SIZE];
+        payload[0] = frames.len() as u8;
         for (i, delay) in delays_ms.iter().enumerate() {
-            // Единица — 2 мс, минимум 1 (2 мс), максимум 255 (510 мс).
-            header[1 + i] = (delay / 2).clamp(1, 255) as u8;
+            // Официальная прошивка: delay/2 с нижней границей 1 (2 мс).
+            payload[1 + i] = (*delay / 2).clamp(1, 255) as u8;
         }
-        let mut payload = vec![0xFFu8; (tft::HEADER_BYTES + n * tft::FRAME_BYTES)
-            .div_ceil(tft::CHUNK_SIZE)
-            * tft::CHUNK_SIZE];
-        payload[..tft::HEADER_BYTES].copy_from_slice(&header);
-        for (i, frame) in frames_le.iter().enumerate() {
-            if frame.len() != tft::FRAME_BYTES {
+        // Терминатор 0x00 НЕ пишется: хвост заголовка остаётся 0xFF.
+        // Живой тест 2026-11-18: один кадр, задержка 100 мс → `01 32 FF FF`.
+        for (fi, frame) in frames.iter().enumerate() {
+            if frame.width != 128
+                || frame.height != 128
+                || frame.data_rgb565.len() != tft::FRAME_BYTES
+            {
                 return Err(Error::Protocol(format!(
-                    "TFT: кадр {} должен быть {} байт, получено {}",
-                    i,
+                    "TFT Ajazz: ожидается 128×128 / {} байт кадра, получено {}×{} / {}",
                     tft::FRAME_BYTES,
-                    frame.len()
+                    frame.width,
+                    frame.height,
+                    frame.data_rgb565.len()
                 )));
             }
-            let base = tft::HEADER_BYTES + i * tft::FRAME_BYTES;
-            payload[base..base + tft::FRAME_BYTES].copy_from_slice(frame);
+            let base = tft::HEADER_BYTES + fi * tft::FRAME_BYTES;
+            // Конвертер отдаёт RGB565 big-endian; панель ждёт little-endian.
+            for (dst, src) in payload[base..base + tft::FRAME_BYTES]
+                .chunks_exact_mut(2)
+                .zip(frame.data_rgb565.chunks_exact(2))
+            {
+                dst[0] = src[1];
+                dst[1] = src[0];
+            }
         }
         Ok(payload)
     }
 
-    /// Загрузить готовый payload на TFT: control 0xFF13 задаёт транзакцию,
-    /// data 0xFF68 принимает 4096-байтные чанки. После КАЖДОГО чанка ждём ACK;
-    /// если его нет — прерываемся, не отправляя финальный `FINISH`/`SAVE`
-    /// (fail-fast из PR #2: иначе прошивка может зафиксировать битый кадр).
-    fn upload_tft_payload(&self, payload: &[u8], animated: bool) -> Result<()> {
-        if payload.is_empty() || payload.len() % tft::CHUNK_SIZE != 0 {
-            return Err(Error::Protocol(format!(
-                "TFT: payload должен быть кратен {} байтам, получено {}",
-                tft::CHUNK_SIZE,
-                payload.len()
-            )));
+    /// Загрузить payload (256-байтный заголовок + пиксельные кадры LE,
+    /// дополненный 0xFF до кратного 4096) по официальному USB-пути:
+    /// `START(0x18)` → `CONFIG(0x72, count)` → N × 4096 Б → `COMMIT(0x02)`.
+    /// Преамбулы/COMMIT идут feature-репортами 0xFF13, блоки — output-репортом
+    /// 0xFF68 (-report id 0 + 4096 б). Никаких `0x30`/`0xF0`.
+    fn upload_tft_payload(&self, payload: &[u8]) -> Result<()> {
+        if payload.len() < tft::HEADER_BYTES || payload.len() % tft::BLOCK_SIZE != 0 {
+            return Err(Error::Protocol(
+                "TFT payload: ожидается заголовок 256 б + пиксели, пад до кратного 4096 б".into(),
+            ));
         }
-        let chunks = payload.len() / tft::CHUNK_SIZE;
-        if chunks > u16::MAX as usize {
-            return Err(Error::Protocol("TFT: слишком много чанков".into()));
+        if self.is_wireless() {
+            return Err(Error::Unsupported(
+                "TFT-экран по 2.4G недоступен (у донгла нет канала 0xFF68)",
+            ));
         }
-        let ctl_dev = self.open_control()?;
+        let blocks = Self::tft_block_count(payload.len());
+        let ctl = self.open_control()?;
         let data_dev = self.open_tft_data()?;
 
-        // START: у статики enable=1 (gohv), у анимации enable=0 (AKS075).
-        // IMAGE_CFG: sub и count младшим байтом в [8], старшим в [9].
-        let start = Self::control_packet(ctl::START, 0, if animated { 0 } else { 1 });
-        Self::ctl_exchange(&ctl_dev, &start)?;
-        let sub = if animated {
-            tft::SUB_ANIMATED
-        } else {
-            tft::SUB_STATIC
-        };
-        let cfg = Self::control_count(ctl::IMAGE, sub, chunks as u16);
-        Self::ctl_exchange(&ctl_dev, &cfg)?;
+        Self::tft_feature_command(&ctl, 0x18, 1, None)?;
+        Self::tft_feature_command(&ctl, 0x72, 1, Some(blocks as u16))?;
 
-        for (i, chunk) in payload.chunks(tft::CHUNK_SIZE).enumerate() {
-            // У data-интерфейса НЕТ report id: на hidraw уходит ровно 4096 б
-            // (ведущий 0x00 добавлять нельзя — это Rocks-detail из PR #2).
-            let written = data_dev.write(chunk).map_err(Error::from)?;
-            if written != chunk.len() {
-                return Err(Error::Protocol(format!(
-                    "TFT: чанк {} записан частично ({}/{} байт)",
-                    i + 1,
-                    written,
-                    chunk.len()
-                )));
-            }
-            let mut ack = [0u8; ctl::PACKET_LEN];
-            let got = match data_dev.read_timeout(&mut ack, tft::ACK_TIMEOUT_MS) {
-                Ok(n) => n,
-                Err(_) => 0, // таймаут hidapi тоже считаем отсутствием ACK
-            };
-            if got == 0 {
-                return Err(Error::Protocol(format!(
-                    "TFT: нет ACK на чанк {}/{} за {} мс — передача прервана (FINISH/SAVE не отправлены)",
-                    i + 1,
-                    chunks,
-                    tft::ACK_TIMEOUT_MS
-                )));
-            }
+        let mut report = vec![0u8; 1 + tft::BLOCK_SIZE];
+        report[0] = REPORT_ID;
+        for chunk in payload.chunks(tft::BLOCK_SIZE) {
+            report[1..1 + chunk.len()].copy_from_slice(chunk);
+            hidshell::send_output(&data_dev, &report).map_err(Error::from)?;
+            // 50 мс между блоками — запас относительно `cmd_delaytime=35` из
+            // официального rgb-keyboard.xml; с этой паузой прошёл живой тест.
+            std::thread::sleep(Duration::from_millis(50));
         }
-
-        std::thread::sleep(Duration::from_millis(20));
-        let finish = if animated {
-            Self::control_packet(ctl::SAVE, 0, 0)
-        } else {
-            Self::control_packet(ctl::FINISH, 0, 1)
-        };
-        Self::ctl_exchange(&ctl_dev, &finish)?;
+        Self::tft_feature_command(&ctl, 0x02, 0, None)?;
         Ok(())
     }
 }
@@ -1745,63 +1694,18 @@ impl KeyboardDevice for AjazzAk820 {
 
     // --- Screen (Ajazz-only) -------------------------------------------
 
-    /// Анимация на TFT по AKS075-рамке (PR #2, hardware-verified на 800A):
-    /// 256-байтный заголовок, `IMAGE_CFG sub=0x03`, `SAVE 0x02`, ACK на чанк.
-    /// Задержки в единицах 2 мс; кадры конвертера big-endian → little-endian.
+    /// Мультикадровая анимация на TFT. Кадры от конвертера — RGB565 big-endian;
+    /// панель ждёт little-endian — байты переставляются при сборке payload.
+    /// Задержки — в единицах 2 мс с минимумом 1 (живой тест 2026-11-18:
+    /// 100 мс → 0x32 в заголовке).
     fn set_screen_animation(&self, frames: &[ScreenFrame], delays_ms: &[u16]) -> Result<()> {
-        if self.is_wireless() {
-            return Err(Error::Unsupported(
-                "TFT-экран по 2.4G недоступен (у донгла нет data-канала 0xFF68)",
-            ));
-        }
-        if frames.is_empty() || frames.len() != delays_ms.len() {
-            return Err(Error::Protocol("TFT: кадры и задержки не совпадают по длине".into()));
-        }
-        if frames.len() > tft::MAX_FRAMES {
-            return Err(Error::Protocol(format!(
-                "TFT Ajazz: анимация из {} кадров больше лимита {} (децимируйте GIF)",
-                frames.len(),
-                tft::MAX_FRAMES
-            )));
-        }
-        for f in frames {
-            if f.width != crate::screen::converter::SCREEN_WIDTH
-                || f.height != crate::screen::converter::SCREEN_HEIGHT
-            {
-                return Err(Error::Protocol(format!(
-                    "TFT Ajazz: ожидается 128×128, получено {}×{}",
-                    f.width, f.height
-                )));
-            }
-        }
-        let frames_le: Vec<Vec<u8>> = frames
-            .iter()
-            .map(|f| Self::tft_pixels_le(&f.data_rgb565))
-            .collect::<Result<_>>()?;
-        let payload = Self::build_tft_animated_payload(&frames_le, delays_ms)?;
-        self.upload_tft_payload(&payload, true)
+        let payload = Self::build_tft_payload(frames, delays_ms)?;
+        self.upload_tft_payload(&payload)
     }
 
-    /// Статическая картинка: gohv-рамка без 256-байтного заголовка,
-    /// `IMAGE_CFG sub=0x02` → 9×4096 б → `FINISH 0xF0` (PR #2). Раньше был
-    /// частный случай анимации — на живом железе это другой протокол.
+    /// Один кадр на TFT — частный случай анимации из одного кадра.
     fn set_screen_image(&self, frame: ScreenFrame) -> Result<()> {
-        if self.is_wireless() {
-            return Err(Error::Unsupported(
-                "TFT-экран по 2.4G недоступен (у донгла нет data-канала 0xFF68)",
-            ));
-        }
-        if frame.width != crate::screen::converter::SCREEN_WIDTH
-            || frame.height != crate::screen::converter::SCREEN_HEIGHT
-        {
-            return Err(Error::Protocol(format!(
-                "TFT Ajazz: ожидается 128×128, получено {}×{}",
-                frame.width, frame.height
-            )));
-        }
-        let pixels_le = Self::tft_pixels_le(&frame.data_rgb565)?;
-        let payload = Self::build_tft_static_payload(&pixels_le)?;
-        self.upload_tft_payload(&payload, false)
+        self.set_screen_animation(&[frame], &[0])
     }
 
     fn set_screen_brightness(&self, _level: u8) -> Result<()> {
@@ -2604,77 +2508,75 @@ mod tests {
         assert!(AjazzMode::from_code(0x14).is_none(), "коды >0x13 не существуют");
     }
 
-    // --- TFT (PR Beattrey/ajazz-ak820-config#2) -------------------------
+    // --- TFT (рабочий путь, живой тест 2026-11-18) -----------------------
 
     #[test]
-    fn tft_static_payload_is_pure_rgb565_le_plus_ff_padding() {
-        // Наш конвертер отдаёт красный как F8 00 (big-endian), прошивка ждёт 00 F8.
-        let frame_be = vec![0xF8u8, 0x00].repeat(tft::FRAME_BYTES / 2);
-        let le = AjazzAk820::tft_pixels_le(&frame_be).unwrap();
-        assert_eq!(&le[..4], &[0x00, 0xF8, 0x00, 0xF8]);
+    fn tft_command_packets_match_official_path() {
+        // START/SEQ=1, CONFIG/count=9, COMMIT/SEQ=0. Все преамбулы — 65 б.
+        let start = AjazzAk820::ctl_frame(&AjazzAk820::tft_command_packet(0x18, 1, None));
+        assert_eq!(start.len(), 65);
+        assert_eq!(&start[0..4], &[0x00, 0x04, 0x18, 0x01]);
+        assert_eq!(&start[8..10], &[0x00, 0x00]);
 
-        let payload = AjazzAk820::build_tft_static_payload(&le).unwrap();
-        assert_eq!(payload.len(), 9 * 4096, "статика = 9 чанков по 4096 б");
-        assert_eq!(&payload[..4], &[0x00, 0xF8, 0x00, 0xF8]);
-        assert_eq!(payload[tft::FRAME_BYTES], 0xFF, "пад после пикселей");
-        assert!(payload[tft::FRAME_BYTES..].iter().all(|b| *b == 0xFF));
+        let config = AjazzAk820::tft_command_packet(0x72, 1, Some(9));
+        assert_eq!(&config[0..4], &[0x04, 0x72, 0x01, 0x00], "логический пакет");
+        assert_eq!(&config[8..10], &[0x09, 0x00], "count в p[8..10]");
+        // На проводе ведущий 0x00 (report id) сдвигает все поля на 1.
+        let wire = AjazzAk820::ctl_frame(&config);
+        assert_eq!(&wire[9..11], &[0x09, 0x00]);
+        let big = AjazzAk820::tft_command_packet(0x72, 1, Some(0x0102));
+        assert_eq!(&big[8..10], &[0x02, 0x01], "count little-endian");
+
+        let commit = AjazzAk820::ctl_frame(&AjazzAk820::tft_command_packet(0x02, 0, None));
+        assert_eq!(&commit[0..4], &[0x00, 0x04, 0x02, 0x00], "COMMIT p[2]=0");
     }
 
     #[test]
-    fn tft_animated_header_and_chunk_math() {
-        let frames = vec![vec![0x11u8; tft::FRAME_BYTES]; 2];
-        let payload = AjazzAk820::build_tft_animated_payload(&frames, &[200, 100]).unwrap();
-        // 256 + 2*32768 = 65792 → 17 чанков по 4096 = 69632.
-        assert_eq!(payload.len(), 17 * 4096);
-        assert_eq!(payload[0], 2, "число кадров");
-        assert_eq!(payload[1], 100, "200 мс / 2");
-        assert_eq!(payload[2], 50, "100 мс / 2");
-        assert_eq!(payload[3], 0xFF, "остаток заголовка — FF, не 00");
-        assert_eq!(payload[255], 0xFF);
-        assert_eq!(payload[256], 0x11, "первый кадр сразу после заголовка");
-        assert_eq!(payload[256 + tft::FRAME_BYTES], 0x11, "второй кадр");
-        // Задержки меньше 2 мс клампятся в 1, больше 510 — в 255.
-        let capped = AjazzAk820::build_tft_animated_payload(&frames[..1], &[0]).unwrap();
-        assert_eq!(capped[1], 1);
-        let capped = AjazzAk820::build_tft_animated_payload(&frames[..1], &[5000]).unwrap();
-        assert_eq!(capped[1], 255);
+    fn tft_payload_header_delay_and_padding() {
+        let mut data = vec![0u8; tft::FRAME_BYTES];
+        data[0..2].copy_from_slice(&[0xF8, 0x00]); // red big-endian
+        let frame = ScreenFrame { width: 128, height: 128, data_rgb565: data };
+
+        let payload = AjazzAk820::build_tft_payload(&[frame.clone()], &[100]).unwrap();
+        assert_eq!(AjazzAk820::tft_block_count(payload.len()), 9);
+        assert_eq!(payload.len(), 9 * tft::BLOCK_SIZE);
+        // Заголовок: 1 кадр, задержка 100/2=50=0x32, терминатора НЕТ.
+        assert_eq!(&payload[0..4], &[0x01, 0x32, 0xFF, 0xFF]);
+        assert!(payload[4..tft::HEADER_BYTES].iter().all(|&b| b == 0xFF));
+        assert!(payload[tft::HEADER_BYTES + tft::FRAME_BYTES..].iter().all(|&b| b == 0xFF));
+
+        let zero = AjazzAk820::build_tft_payload(&[frame.clone()], &[0]).unwrap();
+        assert_eq!(zero[1], 1, "задержка 0 → минимум 1");
+        let long = AjazzAk820::build_tft_payload(&[frame], &[600]).unwrap();
+        assert_eq!(long[1], 255, "600 мс → 300, clamped до 255");
     }
 
     #[test]
-    fn tft_control_packets_use_gohv_and_aks075_variants() {
-        // Статика: START byte8=1, IMAGE_CFG sub=0x02, count=9, FINISH byte8=1.
-        let start = AjazzAk820::control_packet(ctl::START, 0, 1);
-        assert_eq!(&start[..3], &[0x04, 0x18, 0x00]);
-        assert_eq!(start[8], 1);
-        let cfg = AjazzAk820::control_count(ctl::IMAGE, tft::SUB_STATIC, 9);
-        assert_eq!(&cfg[..3], &[0x04, 0x72, 0x02]);
-        assert_eq!(&cfg[8..10], &[9, 0]);
-        let finish = AjazzAk820::control_packet(ctl::FINISH, 0, 1);
-        assert_eq!(&finish[..2], &[0x04, 0xF0]);
-        assert_eq!(finish[8], 1);
-
-        // Анимация: START byte8=0, sub=0x03, SAVE 0x02, FINISH не шлётся.
-        let start = AjazzAk820::control_packet(ctl::START, 0, 0);
-        assert_eq!(start[8], 0);
-        let cfg = AjazzAk820::control_count(ctl::IMAGE, tft::SUB_ANIMATED, 17);
-        assert_eq!(&cfg[..3], &[0x04, 0x72, 0x03]);
-        assert_eq!(&cfg[8..10], &[17, 0]);
-        let save = AjazzAk820::control_packet(ctl::SAVE, 0, 0);
-        assert_eq!(&save[..2], &[0x04, 0x02]);
-        assert_eq!(save[8], 0);
+    fn tft_payload_pixels_are_little_endian() {
+        let mut data = vec![0u8; tft::FRAME_BYTES];
+        // Конвертер отдаёт big-endian: red 0xF800, green 0x07E0, blue 0x001F.
+        data[0..6].copy_from_slice(&[0xF8, 0x00, 0x07, 0xE0, 0x00, 0x1F]);
+        let frame = ScreenFrame { width: 128, height: 128, data_rgb565: data };
+        let payload = AjazzAk820::build_tft_payload(&[frame], &[100]).unwrap();
+        // Панель ждёт младшим байтом вперёд (подтверждено живым тестом).
+        assert_eq!(&payload[tft::HEADER_BYTES..tft::HEADER_BYTES + 6],
+                   &[0x00, 0xF8, 0xE0, 0x07, 0x1F, 0x00]);
     }
 
     #[test]
     fn tft_builders_reject_bad_input() {
-        assert!(AjazzAk820::tft_pixels_le(&[0u8; 10]).is_err());
-        assert!(AjazzAk820::build_tft_static_payload(&[0u8; 10]).is_err());
-        let frames = vec![vec![0u8; tft::FRAME_BYTES]; 1];
-        assert!(AjazzAk820::build_tft_animated_payload(&[], &[]).is_err());
-        assert!(AjazzAk820::build_tft_animated_payload(&frames, &[100, 100]).is_err());
-        assert!(AjazzAk820::build_tft_animated_payload(
-            &vec![frames[0].clone(); tft::MAX_FRAMES + 1],
-            &vec![100; tft::MAX_FRAMES + 1]
-        )
-        .is_err());
+        let good = ScreenFrame {
+            width: 128,
+            height: 128,
+            data_rgb565: vec![0u8; tft::FRAME_BYTES],
+        };
+        assert!(AjazzAk820::build_tft_payload(&[], &[]).is_err());
+        assert!(AjazzAk820::build_tft_payload(&[good.clone()], &[100, 100]).is_err());
+        let bad = ScreenFrame { width: 64, height: 64, data_rgb565: vec![0u8; tft::FRAME_BYTES] };
+        assert!(AjazzAk820::build_tft_payload(&[bad], &[100]).is_err());
+        let many = vec![good; tft::MAX_FRAMES + 1];
+        let delays = vec![100; tft::MAX_FRAMES + 1];
+        assert!(AjazzAk820::build_tft_payload(&many, &delays).is_err());
     }
+
 }

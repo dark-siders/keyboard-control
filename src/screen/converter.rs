@@ -96,7 +96,10 @@ pub fn convert(bytes: &[u8]) -> anyhow::Result<ConvertedAnimation> {
                 let img = image::DynamicImage::ImageRgba8(buffer);
                 // Ресайз под экран
                 let fitted = fit_to_screen(&img);
-                let rgb565 = to_rgb565(fitted.as_rgba8().expect("RGBA8"));
+                let rgba = fitted
+                    .as_rgba8()
+                    .ok_or_else(|| anyhow::anyhow!("не удалось получить RGBA8 из кадра GIF"))?;
+                let rgb565 = to_rgb565(rgba);
                 frames.push(Rgb565Frame {
                     data: rgb565,
                     delay_ms,
@@ -110,7 +113,10 @@ pub fn convert(bytes: &[u8]) -> anyhow::Result<ConvertedAnimation> {
             // PNG / JPEG / BMP / WEBP и т.д. — статичное изображение
             let img = image::load_from_memory(bytes)?;
             let fitted = fit_to_screen(&img);
-            let rgb565 = to_rgb565(fitted.as_rgba8().expect("RGBA8"));
+            let rgba = fitted
+                .as_rgba8()
+                .ok_or_else(|| anyhow::anyhow!("не удалось получить RGBA8 — сохраните изображение в PNG/JPEG с альфой (RGBA)"))?;
+            let rgb565 = to_rgb565(rgba);
             frames.push(Rgb565Frame {
                 data: rgb565,
                 delay_ms: 1000,
