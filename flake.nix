@@ -6,7 +6,7 @@
   description = "Keyboard-Center — управление механическими клавиатурами AULA/Ajazz";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # crane — аналог naersk, современный инструмент для Rust в Nix.
     # Пин версии фиксируем в flake.lock.
     crane = {
