@@ -685,9 +685,12 @@ pub fn build_rgb_studio(
     // (для USB — через список «Эффект для памяти клавиатуры»; для 2.4G/Ajazz
     // настройки сохраняются и так). Кнопка «Записать в память» ниже скрыта:
     // её логика переиспользуется через emit_clicked().
+    // По умолчанию ВЫКЛЮЧЕН: иначе даже host-рендер статического цвета
+    // (выбор в палитре → «Применить») запускает schedule_save → запись в
+    // память, а write «кикает» клавиатуру и сбивает хост-подсветку.
     let persist_switch = gtk::Switch::builder()
         .valign(gtk::Align::Center)
-        .active(true)
+        .active(false)
         .build();
     let persist_label = gtk::Label::new(Some("Сохранить в клавиатуру"));
     persist_label.set_halign(gtk::Align::Start);
